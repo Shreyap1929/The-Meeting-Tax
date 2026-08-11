@@ -44,6 +44,14 @@ Thumbs.db
 .vscode/
 .idea/
 
-# Project data folders (ignored by choice)
+# Project data folders
+
 data/raw/
-data/processed/
+
+# Ignore processed data by default
+data/processed/*
+
+# These processed files are required by the Streamlit app
+!data/processed/meeting_costs.csv
+!data/processed/meeting_burn_scores.csv
+!data/processed/pulse_clean.csv

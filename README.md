@@ -109,9 +109,11 @@ The productivity analysis uses employee-week pulse data and calculates the Pears
 
 ---
 ## Output 
-<img width="1912" height="808" alt="image" src="https://github.com/user-attachments/assets/ae9b4448-44c6-45af-ba56-c1bbe475f45c" />
-<img width="1917" height="533" alt="image" src="https://github.com/user-attachments/assets/a7ac21a1-1820-4212-95c7-fe45d7d021da" />
-<img width="1904" height="893" alt="image" src="https://github.com/user-attachments/assets/f4422c6c-e4bf-4a0c-91e2-cf518fbc30f7" />
+<img width="1919" height="789" alt="Screenshot 2026-09-20 180107" src="https://github.com/user-attachments/assets/1d8a083c-3d7b-478a-9f02-ccb0f6f69115" />
+<img width="1637" height="665" alt="Screenshot 2026-09-20 180133" src="https://github.com/user-attachments/assets/9e6e1690-34b2-41fb-bd8e-c01e2d465eb2" />
+<img width="1909" height="808" alt="Screenshot 2026-09-20 180146" src="https://github.com/user-attachments/assets/9a7923e2-e005-4132-b339-72fcf763e6de" />
+<img width="1647" height="820" alt="Screenshot 2026-09-20 180200" src="https://github.com/user-attachments/assets/afafc82e-b546-41f2-9617-17f78ebdfe04" />
+<img width="1665" height="300" alt="Screenshot 2026-09-20 180215" src="https://github.com/user-attachments/assets/6aaa1f71-dd62-4221-a1d7-b7a5686eca3f" />
 
 
 ## 🔮 Future Improvements

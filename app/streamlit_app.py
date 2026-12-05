@@ -812,20 +812,21 @@ def compute_kpis(df: pd.DataFrame, filters: dict) -> dict:
 
 
 # =============================================================================
-# WHAT-IF: cut recurring status_update meetings
+# WHAT-IF: model reducing selected recurring meeting type
 # =============================================================================
-def compute_whatif_savings(df: pd.DataFrame, filters: dict, cut_percentage: float) -> dict:
-    """Model cutting recurring status_update meetings by cut_percentage.
+def compute_whatif_savings(
+    df: pd.DataFrame, filters: dict, cut_percentage: float, meeting_type: str = WHATIF_TARGET_MEETING_TYPE
+) -> dict:
+    """Model cutting a selected recurring meeting type by cut_percentage.
 
-    Targets recurring status_update meetings specifically — per
-    sql/meeting_value_score.sql, that combination (type_points=5,
-    recurring_points=5) is the canonical "this could have been an email"
-    case that also keeps repeating. Uses the same annualization logic as
+    Uses the same annualization logic as
     compute_kpis() so the projected savings is directly comparable to the
     "Projected annual meeting spend" KPI.
 
     """
-    target_mask = (df["meeting_type"] == WHATIF_TARGET_MEETING_TYPE) & df["is_recurring"]
+    target_mask = df["is_recurring"]
+    if meeting_type != "any":
+        target_mask &= df["meeting_type"] == meeting_type
     target_df = df.loc[target_mask]
 
     if target_df.empty:
@@ -1030,15 +1031,25 @@ def render_kpis(kpis: dict) -> None:
 def render_whatif_slider(df: pd.DataFrame, filters: dict, kpis: dict) -> None:
     """Render the interactive what-if section."""
     with st.container(key="card_whatif"):
+        choice_labels = {
+            "status_update": "Recurring status updates",
+            "all_hands": "Recurring all-hands",
+            "any": "Any recurring type",
+        }
         render_section_title(
             "✂️",
-            "What if you cut recurring status-update meetings?",
+            "What if you cut recurring meetings?",
             "#EDE9FE",
-            "Recurring status updates are the easiest category to replace with an async update. "
-            "Drag the slider to see what trimming them would save each year.",
+            "Choose a recurring meeting type and model the gross savings from trimming it.",
+        )
+        target_type = st.selectbox(
+            "Recurring meeting type",
+            options=list(choice_labels),
+            index=0,
+            format_func=lambda value: choice_labels[value],
         )
         cut_percentage = st.slider(
-            "Cut recurring status-update meetings by",
+            "Cut selected recurring meetings by",
             min_value=0,
             max_value=100,
             value=WHATIF_DEFAULT_CUT_PCT,
@@ -1046,10 +1057,15 @@ def render_whatif_slider(df: pd.DataFrame, filters: dict, kpis: dict) -> None:
             format="%d%%",
         )
 
-        whatif = compute_whatif_savings(df, filters, cut_percentage)
-        st.caption(f"Considering {whatif['n_target_meetings']:,} recurring status-update meetings in this filtered view.")
+        whatif = compute_whatif_savings(df, filters, cut_percentage, target_type)
+        target_description = {
+            "status_update": "recurring status-update meetings",
+            "all_hands": "recurring all-hands meetings",
+            "any": "recurring meetings of any type",
+        }[target_type]
+        st.caption(f"Considering {whatif['n_target_meetings']:,} {target_description} in this filtered view.")
         if whatif["n_target_meetings"] == 0:
-            st.info("No recurring status-update meetings match these filters, so the what-if savings are ₹0.")
+            st.info(f"No {target_description} match these filters, so the what-if savings are ₹0.")
         pct_of_annual_spend = (
             whatif["projected_annual_savings"] / kpis["annual_projected_spend"] * 100.0
             if kpis["annual_projected_spend"] > 0
@@ -1079,14 +1095,11 @@ def render_whatif_slider(df: pd.DataFrame, filters: dict, kpis: dict) -> None:
                 render_tile_html(
                     "Meetings cut",
                     f"{whatif['n_meetings_cut']:,}",
-                    f"of {whatif['n_target_meetings']:,} recurring status-update meetings",
+                    f"of {whatif['n_target_meetings']:,} {target_description}",
                     tone="blue",
                 ),
                 unsafe_allow_html=True,
             )
-
-        if whatif["n_target_meetings"] == 0:
-            st.info("No recurring status-update meetings match the current filters, so the savings are zero.")
 
 
 def render_department_cost_chart(df: pd.DataFrame, dept_colors: dict[str, str], filters: dict) -> None:
@@ -1233,6 +1246,7 @@ def render_top_offenders(df: pd.DataFrame, dept_colors: dict[str, str]) -> None:
             st.info("No recurring, high-burn meetings match the current filters.")
             return
         offenders = patterns.head(TOP_OFFENDERS_COUNT)
+        show_capped_note = bool(offenders["Capped outlier"].any())
 
         max_cost = max(float(offenders["Total cost over period"].max()), 1.0)
         rows = []
@@ -1241,25 +1255,29 @@ def render_top_offenders(df: pd.DataFrame, dept_colors: dict[str, str]) -> None:
             dept_color = dept_colors.get(dept, DEPARTMENT_PALETTE[0])
             bar_pct = float(row["Total cost over period"]) / max_cost * 100.0
             capped = '<span class="mt-chip">Capped outlier</span>' if row["Capped outlier"] else ""
+            note_cell = f"<td>{capped}</td>" if show_capped_note else ""
+            total_cost = float(row["Total cost over period"])
             rows.append(
                 "<tr>"
                 f'<td><span class="mt-rank">{rank}</span></td>'
                 f'<td><span class="mt-dot" style="background:{dept_color};"></span>{html.escape(dept)}</td>'
-                f'<td><span class="mt-chip">{html.escape(str(row["Meeting type"]))}</span></td>'
+                f'<td><span class="mt-chip">{html.escape(str(row["Meeting type"]).replace("_", " ").title())}</span></td>'
                 f"<td>{int(row['Attendees']):,}</td>"
                 f"<td>{float(row['Hours']):.1f}</td>"
                 f"<td>{int(row['Burn Index'])}</td>"
                 f"<td>{int(row['Occurrences']):,}</td>"
                 f"<td>{format_currency_full(float(row['Cost per meeting']))}</td>"
-                f'<td><div class="mt-cost">{format_currency_full(float(row["Total cost over period"]))}</div>'
+                f'<td title="₹{total_cost:,.2f}"><div class="mt-cost">{format_currency_compact(total_cost)}</div>'
                 f'<div class="mt-costbar"><span style="width:{bar_pct:.1f}%;"></span></div></td>'
-                f"<td>{capped}</td>"
+                f"{note_cell}"
                 "</tr>"
             )
 
         header = (
             "<thead><tr><th>#</th><th>Department</th><th>Meeting type</th><th>Attendees</th><th>Hours</th>"
-            "<th>Burn Index</th><th>Occurrences</th><th>Cost per meeting</th><th>Total cost over period</th><th>Note</th></tr></thead>"
+            "<th>Burn Index</th><th>Occurrences</th><th>Cost per meeting</th><th>Total cost over period</th>"
+            + ("<th>Note</th>" if show_capped_note else "")
+            + "</tr></thead>"
         )
         # Single unbroken HTML block (no blank lines) so markdown leaves it alone.
         st.markdown(
@@ -1375,7 +1393,8 @@ def render_productivity_section(pulse_df: pd.DataFrame, problem: str | None = No
 
         with tiles_col:
             lightest, heaviest = summary.iloc[0], summary.iloc[-1]
-            gap_text = f"{gap:+.1f}".replace("-", "−")
+            gap_text = f"{gap:+.1f}"
+            gap_label = f"{gap_text} points (not meaningful)" if abs(gap) < 0.3 else f"{gap_text} points"
             gap_tone = "rose" if gap < -0.05 else ("green" if gap > 0.05 else "indigo")
             tiles = (
                 render_tile_html(
@@ -1392,7 +1411,7 @@ def render_productivity_section(pulse_df: pd.DataFrame, problem: str | None = No
                 )
                 + render_tile_html(
                     "Gap between the two",
-                    f"{gap_text} points",
+                    gap_label,
                     "Heaviest minus lightest",
                     tone=gap_tone,
                 )
@@ -1411,18 +1430,23 @@ def render_productivity_section(pulse_df: pd.DataFrame, problem: str | None = No
                 st.markdown(render_tile_html("n", f"{len(pulse):,}", tone="indigo"), unsafe_allow_html=True)
             with s4:
                 st.markdown(render_tile_html("Spearman rho", f"{rho:.3f}", tone="indigo"), unsafe_allow_html=True)
-            st.caption(f"In plain words: {interpret_correlation(r)} · {format_p_value(p_value)}")
+            p_value_text = format_p_value(p_value)
+            effect_note = " · significant only because n is large; the effect size is negligible" if p_value_text == "p < 0.001" and r*r < 0.01 else ""
+            st.caption(f"In plain words: {interpret_correlation(r)} · {p_value_text}{effect_note}")
             if "seniority" in pulse.columns:
                 seniority_rows = []
                 for level, group in pulse.groupby("seniority"):
                     valid = len(group) >= 2 and group["hours_in_meetings"].nunique() > 1 and group["self_reported_productivity"].nunique() > 1
                     seniority_rows.append({
                         "Seniority": level,
-                        "Responses": len(group),
+                        "Responses": f"{len(group):,}",
                         "Pearson r": f"{pearsonr(group['hours_in_meetings'], group['self_reported_productivity']).statistic:.3f}" if valid else "N/A",
                     })
                 st.markdown("**Correlation within each seniority level**")
-                st.dataframe(pd.DataFrame(seniority_rows), hide_index=True, use_container_width=True)
+                seniority_table = pd.DataFrame(seniority_rows).style.set_table_styles([
+                    {"selector": "th", "props": [("font-size", "1rem"), ("font-weight", "700")]}
+                ])
+                st.dataframe(seniority_table, hide_index=True, use_container_width=True)
             st.caption(
                 f"Computed on all {len(pulse):,} filtered pulse-survey records (not just the bars above). "
                 "These are repeated weekly responses from the same employees, so p-values overstate the evidence. "

@@ -14,75 +14,6 @@ PULSE_CSV = ROOT / "data" / "processed" / "pulse_clean.csv"
 SCHEMA_SQL = ROOT / "sql" / "schema.sql"
 
 
-SQLITE_SCHEMA = """
-PRAGMA foreign_keys = OFF;
-DROP TABLE IF EXISTS pulse_weekly;
-DROP TABLE IF EXISTS meeting_attendees;
-DROP TABLE IF EXISTS meetings;
-DROP TABLE IF EXISTS employees;
-DROP TABLE IF EXISTS departments;
-
-CREATE TABLE departments (
-    department_id INTEGER PRIMARY KEY,
-    department_name TEXT NOT NULL UNIQUE
-);
-
-CREATE TABLE employees (
-    employee_id INTEGER PRIMARY KEY,
-    department_id INTEGER NOT NULL,
-    seniority TEXT NOT NULL,
-    hourly_rate REAL NOT NULL,
-    annual_salary REAL NOT NULL,
-    FOREIGN KEY (department_id) REFERENCES departments(department_id)
-);
-
-CREATE TABLE meetings (
-    meeting_id INTEGER PRIMARY KEY,
-    meeting_date TEXT NOT NULL,
-    department_id INTEGER NOT NULL,
-    meeting_type TEXT NOT NULL,
-    duration_mins INTEGER NOT NULL,
-    attendee_count INTEGER NOT NULL,
-    organizer_seniority TEXT NOT NULL,
-    is_recurring INTEGER NOT NULL,
-    recurring_series_id TEXT,
-    is_disproportionately_expensive INTEGER NOT NULL,
-    duration_was_imputed INTEGER NOT NULL,
-    duration_outlier_flag INTEGER NOT NULL,
-    FOREIGN KEY (department_id) REFERENCES departments(department_id)
-);
-
-CREATE TABLE meeting_attendees (
-    meeting_id INTEGER NOT NULL,
-    employee_id INTEGER NOT NULL,
-    attendee_seniority TEXT NOT NULL,
-    attendee_department_id INTEGER NOT NULL,
-    hourly_rate REAL NOT NULL,
-    row_cost REAL NOT NULL,
-    PRIMARY KEY (meeting_id, employee_id),
-    FOREIGN KEY (meeting_id) REFERENCES meetings(meeting_id),
-    FOREIGN KEY (employee_id) REFERENCES employees(employee_id),
-    FOREIGN KEY (attendee_department_id) REFERENCES departments(department_id)
-);
-
-CREATE TABLE pulse_weekly (
-    employee_id INTEGER NOT NULL,
-    week_start TEXT NOT NULL,
-    department_id INTEGER NOT NULL,
-    seniority TEXT NOT NULL,
-    hours_in_meetings REAL NOT NULL,
-    self_reported_productivity INTEGER NOT NULL,
-    self_reported_burnout INTEGER NOT NULL,
-    productivity_was_imputed INTEGER NOT NULL,
-    burnout_was_imputed INTEGER NOT NULL,
-    PRIMARY KEY (employee_id, week_start),
-    FOREIGN KEY (employee_id) REFERENCES employees(employee_id),
-    FOREIGN KEY (department_id) REFERENCES departments(department_id)
-);
-PRAGMA foreign_keys = ON;
-"""
-
-
 def as_bool(series: pd.Series) -> pd.Series:
     if pd.api.types.is_bool_dtype(series):
         return series
@@ -91,20 +22,11 @@ def as_bool(series: pd.Series) -> pd.Series:
 
 
 def execute_schema(engine) -> None:
-    if engine.dialect.name == "sqlite":
-        raw_conn = engine.raw_connection()
-        try:
-            raw_conn.executescript(SQLITE_SCHEMA)
-            raw_conn.commit()
-        finally:
-            raw_conn.close()
-        return
-
     schema_sql = SCHEMA_SQL.read_text(encoding="utf-8")
-    statements = [stmt.strip() for stmt in schema_sql.split(";") if stmt.strip()]
     with engine.begin() as conn:
-        for stmt in statements:
-            conn.execute(text(stmt))
+        for stmt in schema_sql.split(";"):
+            if stmt.strip():
+                conn.execute(text(stmt))
 
 
 def build_tables(

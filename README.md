@@ -20,17 +20,17 @@ At a glance, the dashboard surfaces:
 All KPIs update live based on the sidebar filters.
 
 ### 🎚️ What-If: Cut Recurring Status-Update Meetings
-Recurring `status_update` meetings are the single biggest "this could have been an email" category (see `sql/meeting_value_score.sql`). A slider lets you model trimming these meetings by 0–100% and see the impact update live:
+Recurring status updates are an async-replacement candidate; status updates are the most frequent meeting type, but all-hands account for the most total cost. A slider models trimming recurring status updates by 0–100% and updates the projected impact:
 - **Projected Annual Savings**
 - **% of Total Annual Spend**
 - **Meetings Cut**
 - **Recurring Status-Updates In View**
 
 ### 🏢 Cost by Department
-A horizontal bar chart comparing total meeting cost across departments (Engineering, Sales, Operations, Marketing, Finance, HR).
+A horizontal bar chart comparing annualized meeting spend across departments; the bars sum to projected annual spend (Engineering, Sales, Operations, Marketing, Finance, HR).
 
-### 🔥 Meeting Burn Score Distribution
-Meetings are assigned a **Burn Score from 1 to 5**, where 5 represents the highest-burn meetings. The chart shows how many meetings fall into each score bucket.
+### 🔥 Cost by Burn Index (heuristic)
+Meetings are assigned a **Burn Index from 1 to 5**, a relative heuristic based on meeting type, attendee bloat, and recurrence. It is computed across the full dataset and is not re-scored when filters change.
 
 ### 📉 Meeting Hours vs. Self-Reported Productivity
 Average self-reported productivity (1–10) by weekly meeting-hours band, together with the Pearson correlation coefficient and p-value calculated across all filtered rows.
@@ -155,9 +155,9 @@ streamlit run app/streamlit_app.py
 |---|---|
 | ![Monthly cost trend](docs/screenshots/monthly_cost_trend.png) | ![Cost by department](docs/screenshots/cost_by_department.png) |
 
-| Burn score distribution | Productivity vs. meeting hours |
+| Cost by Burn Index (heuristic) | Productivity vs. meeting hours |
 |---|---|
-| ![Burn score distribution](docs/screenshots/burn_score_distribution.png) | ![Productivity vs. meeting hours](docs/screenshots/productivity_vs_hours.png) |
+| ![Cost by Burn Index](docs/screenshots/burn_score_distribution.png) | ![Productivity vs. meeting hours](docs/screenshots/productivity_vs_hours.png) |
 
 | Cost distribution by meeting type |
 |---|
@@ -167,7 +167,7 @@ streamlit run app/streamlit_app.py
 
 ## 📌 Analysis
 
-The dashboard provides interactive filtering by **Department**, **Meeting Type**, and **Date Range**. Selected filters dynamically update the KPIs, meeting cost breakdowns, burn score distribution, top costly meetings, and the productivity view.
+The dashboard provides interactive filtering by **Department**, **Meeting Type**, and **Date Range**. Department and date filters affect the productivity view; the meeting-type filter does not apply to employee-week survey data.
 
 The productivity analysis uses employee-week pulse data and calculates the Pearson correlation between weekly meeting hours and self-reported productivity.
 

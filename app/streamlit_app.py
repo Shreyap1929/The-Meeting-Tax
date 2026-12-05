@@ -75,6 +75,8 @@ MEETING_COSTS_REQUIRED_COLUMNS = {
     "meeting_type",
     "meeting_cost",
     "is_recurring",
+    "attendee_count",
+    "duration_hours",
 }
 BURN_SCORES_REQUIRED_COLUMNS = set(BURN_ONLY_COLUMNS)
 PULSE_REQUIRED_COLUMNS = {
@@ -478,7 +480,7 @@ def format_currency_compact(value: float) -> str:
     if abs_value >= 1_000_000:
         return f"₹{value / 1_000_000:.2f}M"
     if abs_value >= 1_000:
-        return f"₹{value / 1_000:.1f}K"
+        return f"₹{value / 1_000:.0f}K"
     return f"₹{value:,.0f}"
 
 
@@ -607,8 +609,16 @@ def load_data() -> pd.DataFrame:
     if costs["meeting_date"].isna().any():
         raise DataValidationError("meeting_costs.csv has invalid or missing values in meeting_date.")
 
-    merged = costs.merge(burn_scores[BURN_ONLY_COLUMNS], on="meeting_id", how="left")
-    merged["is_recurring"] = merged["is_recurring"].astype(bool)
+    if burn_scores["meeting_id"].duplicated().any():
+        raise DataValidationError("meeting_burn_scores.csv must contain unique meeting_id values.")
+    if not costs["meeting_id"].isin(burn_scores["meeting_id"]).all() or len(costs) != len(burn_scores):
+        raise DataValidationError("meeting_costs.csv and meeting_burn_scores.csv must match fully by meeting_id.")
+
+    merged = costs.merge(burn_scores[BURN_ONLY_COLUMNS], on="meeting_id", how="left", validate="one_to_one")
+    recurring = merged["is_recurring"].astype("string").str.strip().str.lower()
+    if not recurring.isin({"true", "false", "1", "0"}).all():
+        raise DataValidationError("meeting_costs.csv has invalid is_recurring values; expected true/false.")
+    merged["is_recurring"] = recurring.isin({"true", "1"})
     merged["meeting_cost"] = pd.to_numeric(merged["meeting_cost"], errors="coerce")
 
     if merged["meeting_cost"].isna().any():
@@ -659,7 +669,7 @@ def render_sidebar_filters(df: pd.DataFrame) -> dict:
     st.sidebar.markdown(
         '<div class="mt-side-title">🎛️ Filters</div>'
         '<div class="mt-side-sub">Pick a team, a meeting type or a date range. '
-        "Every number and chart on the page updates.</div>",
+        "Meeting views respond to team, type and date. Productivity survey results respond to team and date, not meeting type.</div>",
         unsafe_allow_html=True,
     )
 
@@ -767,6 +777,11 @@ def _annualization_factor(df: pd.DataFrame) -> float:
     return 365.25 / days_in_range
 
 
+def _annualization_factor_for_range(filters: dict) -> float:
+    days_in_range = (filters["end_date"] - filters["start_date"]).days + 1
+    return 365.25 / max(days_in_range, 1)
+
+
 def compute_kpis(df: pd.DataFrame, filters: dict) -> dict:
     """Compute headline KPI values from the (already filtered) dataframe.
 
@@ -775,12 +790,9 @@ def compute_kpis(df: pd.DataFrame, filters: dict) -> dict:
     cost observed in the selected window, scaled up/down to a 365-day
     run-rate.
 
-    `filters` is accepted (but no longer used for annualization — see
-    _annualization_factor()) purely to keep this function's signature
-    stable for its caller in main().
     """
     total_cost = float(df["meeting_cost"].sum())
-    annualization_factor = _annualization_factor(df)
+    annualization_factor = _annualization_factor_for_range(filters)
     annual_projected_spend = total_cost * annualization_factor
 
     high_burn_cost = float(df.loc[df["meeting_burn_score"] == HIGH_BURN_SCORE, "meeting_cost"].sum())
@@ -811,9 +823,6 @@ def compute_whatif_savings(df: pd.DataFrame, filters: dict, cut_percentage: floa
     compute_kpis() so the projected savings is directly comparable to the
     "Projected annual meeting spend" KPI.
 
-    `filters` is accepted (but no longer used for annualization — see
-    _annualization_factor()) purely to keep this function's signature
-    stable for its caller in render_whatif_slider().
     """
     target_mask = (df["meeting_type"] == WHATIF_TARGET_MEETING_TYPE) & df["is_recurring"]
     target_df = df.loc[target_mask]
@@ -831,7 +840,7 @@ def compute_whatif_savings(df: pd.DataFrame, filters: dict, cut_percentage: floa
 
     # Annualize target_df's OWN date span, not df's — the denominator must
     # match the exact rows being summed (see _annualization_factor docstring).
-    annualization_factor = _annualization_factor(target_df)
+    annualization_factor = _annualization_factor_for_range(filters)
     annualized_target_cost = float(target_df["meeting_cost"].sum()) * annualization_factor
     projected_annual_savings = annualized_target_cost * (cut_percentage / 100.0)
     n_target = int(len(target_df))
@@ -845,13 +854,13 @@ def compute_whatif_savings(df: pd.DataFrame, filters: dict, cut_percentage: floa
 
 
 # =============================================================================
-# TOP OFFENDERS — recurring, worst Burn Score, ranked by cost
+# TOP OFFENDERS — recurring, highest Burn Index, ranked by cost
 # =============================================================================
 def compute_top_offenders(df: pd.DataFrame, n: int = TOP_OFFENDERS_COUNT) -> pd.DataFrame:
-    """Recurring, highest-Burn-Score meetings, most expensive first.
+    """Recurring, highest-Burn-Index meetings, most expensive first.
 
     Same definition as the "headline finding query" in
-    sql/meeting_value_score.sql — this is what turns "Burn Score" from an
+    sql/meeting_value_score.sql — this is what turns the Burn Index from an
     abstract number into named, concrete meetings someone could actually
     put on a list to cancel.
     """
@@ -941,7 +950,7 @@ def render_header(pills: list[str]) -> None:
     st.markdown(
         '<div class="mt-banner">'
         '<div class="mt-banner-title">🧾 The Meeting Tax</div>'
-        '<div class="mt-banner-sub">A simulation of what meetings cost, which ones are worth it, '
+        '<div class="mt-banner-sub">What this simulated organization spends on meetings, which ones are worth it, '
         "and what cutting the worst ones would save.</div>"
         '<div class="mt-banner-note">Synthetic data · all amounts in INR (₹) · not a real company</div>'
         f'<div class="mt-pills">{pills_html}</div>'
@@ -990,7 +999,7 @@ def render_kpis(kpis: dict) -> None:
                 "Projected annual meeting spend (INR)",
                 format_currency_compact(kpis["annual_projected_spend"]),
                 "Yearly run-rate based on the meetings in view. "
-                f"Exact: {format_currency_full(kpis['annual_projected_spend'])}",
+                f"Unrounded projection: {format_currency_full(kpis['annual_projected_spend'])}",
                 "violet",
                 hero=True,
             ),
@@ -1002,7 +1011,7 @@ def render_kpis(kpis: dict) -> None:
                 "Spend on the worst meetings",
                 format_currency_compact(kpis["annualized_high_burn_spend"]),
                 f"{kpis['pct_high_burn_spend']:.1f}% of all meeting spend "
-                f"(Burn Score {HIGH_BURN_SCORE} meetings, per year)",
+                f"(Burn Index {HIGH_BURN_SCORE} meetings, per year)",
                 "rose",
             ),
             unsafe_allow_html=True,
@@ -1036,7 +1045,7 @@ def render_whatif_slider(df: pd.DataFrame, filters: dict, kpis: dict) -> None:
             "✂️",
             "What if you cut recurring status-update meetings?",
             "#EDE9FE",
-            'Status updates are the biggest "this could have been an email" category. '
+            "Recurring status updates are the easiest category to replace with an async update. "
             "Drag the slider to see what trimming them would save each year.",
         )
         cut_percentage = st.slider(
@@ -1049,6 +1058,9 @@ def render_whatif_slider(df: pd.DataFrame, filters: dict, kpis: dict) -> None:
         )
 
         whatif = compute_whatif_savings(df, filters, cut_percentage)
+        st.caption(f"Considering {whatif['n_target_meetings']:,} recurring status-update meetings in this filtered view.")
+        if whatif["n_target_meetings"] == 0:
+            st.info("No recurring status-update meetings match these filters, so the what-if savings are ₹0.")
         pct_of_annual_spend = (
             whatif["projected_annual_savings"] / kpis["annual_projected_spend"] * 100.0
             if kpis["annual_projected_spend"] > 0
@@ -1078,7 +1090,7 @@ def render_whatif_slider(df: pd.DataFrame, filters: dict, kpis: dict) -> None:
                 render_tile_html(
                     "Meetings cut",
                     f"{whatif['n_meetings_cut']:,}",
-                    f"of {whatif['n_target_meetings']:,} status updates",
+                    f"of {whatif['n_target_meetings']:,} recurring status-update meetings",
                     tone="blue",
                 ),
                 unsafe_allow_html=True,
@@ -1088,20 +1100,21 @@ def render_whatif_slider(df: pd.DataFrame, filters: dict, kpis: dict) -> None:
             st.info("No recurring status-update meetings match the current filters, so the savings are zero.")
 
 
-def render_department_cost_chart(df: pd.DataFrame, dept_colors: dict[str, str]) -> None:
-    """Horizontal bars of total meeting cost by department, one color each."""
+def render_department_cost_chart(df: pd.DataFrame, dept_colors: dict[str, str], filters: dict) -> None:
+    """Horizontal bars of annualized meeting cost by department."""
     with st.container(key="card_dept"):
         render_section_title(
             "🏢",
-            "Spend by department",
+            "Annualized meeting spend by department",
             "#FCE7F3",
-            "Which teams spend the most time (and money) in meetings.",
+            "Yearly run-rate using the selected date window; bars add up to projected annual spend.",
         )
         dept_cost = (
             df.groupby("department_name", as_index=False)["meeting_cost"]
             .sum()
             .sort_values("meeting_cost", ascending=False)
         )
+        dept_cost["meeting_cost"] *= _annualization_factor_for_range(filters)
         if dept_cost.empty:
             st.info("No department spend data for the selected filters.")
             return
@@ -1149,39 +1162,35 @@ def render_department_cost_chart(df: pd.DataFrame, dept_colors: dict[str, str]) 
         st.altair_chart((bars + labels).properties(height=320), theme=None, use_container_width=True)
 
 
-def render_burn_score_distribution(df: pd.DataFrame) -> None:
-    """Bar chart of meeting counts per Meeting Burn Score bucket."""
+def render_burn_score_distribution(df: pd.DataFrame, filters: dict) -> None:
+    """Bar chart of annualized cost by Burn Index bucket."""
     with st.container(key="card_burn"):
         render_section_title(
             "🔥",
-            "Burn Score distribution",
+            "Total cost by Burn Index (heuristic)",
             "#FFEDD5",
-            "Meetings in each score, from 1 (fine) to 5 (worst offenders).",
+            "Higher index means status updates and all-hands with many attendees. The index is a relative heuristic.",
         )
 
-        burn_counts = (
-            df["meeting_burn_score"]
-            .value_counts()
-            .reindex([1, 2, 3, 4, 5], fill_value=0)
-            .rename_axis("meeting_burn_score")
-            .reset_index(name="meeting_count")
-        )
-        burn_counts["label"] = burn_counts["meeting_count"].map(lambda v: f"{int(v):,}")
-        max_count = max(float(burn_counts["meeting_count"].max()), 1.0)
+        burn_cost = df.groupby("meeting_burn_score", as_index=False)["meeting_cost"].sum()
+        burn_cost = burn_cost.set_index("meeting_burn_score").reindex([1, 2, 3, 4, 5], fill_value=0).reset_index()
+        burn_cost["meeting_cost"] *= _annualization_factor_for_range(filters)
+        burn_cost["label"] = burn_cost["meeting_cost"].map(format_currency_compact)
+        max_cost = max(float(burn_cost["meeting_cost"].max()), 1.0)
 
         x_enc = alt.X(
             "meeting_burn_score:O",
-            title="Burn Score (1 = fine, 5 = worst)",
+            title="Burn Index (heuristic, 1–5)",
             axis=alt.Axis(labelAngle=0, labelFontSize=16, labelFontWeight=700, ticks=False),
         )
         y_enc = alt.Y(
-            "meeting_count:Q",
+            "meeting_cost:Q",
             title=None,
             axis=None,
-            scale=alt.Scale(domain=[0, max_count * 1.18]),
+            scale=alt.Scale(domain=[0, max_cost * 1.18]),
         )
         bars = (
-            alt.Chart(burn_counts)
+            alt.Chart(burn_cost)
             .mark_bar(cornerRadiusTopLeft=8, cornerRadiusTopRight=8, size=64)
             .encode(
                 x=x_enc,
@@ -1192,13 +1201,13 @@ def render_burn_score_distribution(df: pd.DataFrame) -> None:
                     legend=None,
                 ),
                 tooltip=[
-                    alt.Tooltip("meeting_burn_score:O", title="Burn Score"),
-                    alt.Tooltip("meeting_count:Q", title="Meetings", format=","),
+                    alt.Tooltip("meeting_burn_score:O", title="Burn Index (heuristic)"),
+                    alt.Tooltip("meeting_cost:Q", title="Annualized cost (INR)", format=",.0f"),
                 ],
             )
         )
         labels = (
-            alt.Chart(burn_counts)
+            alt.Chart(burn_cost)
             .mark_text(dy=-12, fontSize=15, fontWeight="bold", color=COLOR_INK)
             .encode(x=x_enc, y=y_enc, text="label:N")
         )
@@ -1207,17 +1216,17 @@ def render_burn_score_distribution(df: pd.DataFrame) -> None:
 
 def render_burn_score_help() -> None:
     """Full-width explainer, kept outside the cards so the two charts line up."""
-    with st.expander("How is Burn Score calculated?"):
+    with st.expander("How is Burn Index (heuristic) calculated?"):
         st.markdown(
-            "Each meeting gets a score from 1 to 5, built from three signals:\n\n"
+            "Each meeting gets a Burn Index from 1 to 5, built from three signals:\n\n"
             "- **Meeting type (40%)** — status updates and all-hands score high; "
             "one-on-ones and decisions score low, since they usually need to be live.\n"
             "- **Attendee bloat (35%)** — how oversized the meeting is compared to "
             "the typical headcount for its own type.\n"
             "- **Recurrence (25%)** — recurring meetings score higher, since the cost "
             "repeats every cycle.\n\n"
-            "The three are combined and re-bucketed into an even 1–5 scale, so a "
-            "score of 5 always means \"worst 20% of meetings,\" regardless of raw scores."
+            "The index is computed once on the full dataset into five equal-sized groups. Filtering does not re-score, "
+            "so a filtered view can have more or less than 20% at level 5. The 40/35/25 weights are judgment calls, not fitted."
         )
 
 
@@ -1228,7 +1237,7 @@ def render_top_offenders(df: pd.DataFrame, dept_colors: dict[str, str]) -> None:
             "🚨",
             "The worst offenders",
             "#FFE4E6",
-            "Recurring meetings with the highest Burn Score, most expensive first. "
+            "Recurring meetings with the highest Burn Index, most expensive first. "
             "These are the ones to cancel or shrink: the cost repeats every cycle.",
         )
         offenders = compute_top_offenders(df)
@@ -1441,6 +1450,8 @@ def main() -> None:
 
     dept_colors = build_department_colors(df)
     kpis = compute_kpis(filtered_df, filters)
+    if (filters["end_date"] - filters["start_date"]).days + 1 < 28:
+        st.warning("The selected date window is under 28 days; annualized figures may be less representative.")
 
     render_kpis(kpis)
     st.write("")
@@ -1449,9 +1460,9 @@ def main() -> None:
     st.write("")
     chart_col1, chart_col2 = st.columns(2, gap="large")
     with chart_col1:
-        render_department_cost_chart(filtered_df, dept_colors)
+        render_department_cost_chart(filtered_df, dept_colors, filters)
     with chart_col2:
-        render_burn_score_distribution(filtered_df)
+        render_burn_score_distribution(filtered_df, filters)
     render_burn_score_help()
 
     st.write("")
@@ -1466,10 +1477,10 @@ def main() -> None:
     with st.expander("How the numbers are calculated"):
         st.markdown(
             "- **Meeting cost** — each attendee's hourly rate x the meeting's duration, summed per meeting.\n"
-            "- **Burn Score (1–5)** — a weighted blend of meeting type (40%), attendee bloat versus that "
+            "- **Burn Index (heuristic, 1–5)** — a weighted blend of meeting type (40%), attendee bloat versus that "
             "type's norm (35%), and whether the meeting recurs (25%), re-bucketed into an even 1–5 scale "
-            "across the full dataset. 5 is the highest-burn global quintile (about 20% of all meetings); "
-            "filtered views do not re-score.\n"
+            "across the full dataset into five equal-sized groups; filtered views do not re-score, so level 5 "
+            "can be more or less than 20% of a filtered view. The weights are judgment calls, not fitted.\n"
             "- **Annual projected spend** — the total cost observed in the selected date range, scaled to "
             "a 365-day run-rate, so windows of different lengths stay comparable.\n"
             "- **What-if savings** — assumes savings scale linearly with the selected reduction in "

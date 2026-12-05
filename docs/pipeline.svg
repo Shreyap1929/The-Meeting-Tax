@@ -33,13 +33,13 @@
   <!-- Generate -->
   <rect class="box" x="40" y="80" width="200" height="72"/>
   <text class="title" x="56" y="108">Synthetic generator</text>
-  <text class="sub" x="56" y="128">01_generate_synthetic_</text>
-  <text class="sub" x="56" y="144">data.ipynb</text>
+  <text class="sub" x="56" y="128">scripts/01_generate_</text>
+  <text class="sub" x="56" y="144">synthetic_data.py</text>
 
   <rect class="box" x="40" y="210" width="200" height="76"/>
   <text class="title" x="56" y="238">Raw CSVs</text>
-  <text class="sub" x="56" y="258">meetings_raw.csv</text>
-  <text class="sub" x="56" y="274">pulse_raw.csv</text>
+  <text class="sub" x="56" y="258">employees.csv</text>
+  <text class="sub" x="56" y="274">meetings_raw.csv ? pulse_raw.csv</text>
 
   <!-- Clean -->
   <rect class="box" x="300" y="80" width="200" height="72"/>

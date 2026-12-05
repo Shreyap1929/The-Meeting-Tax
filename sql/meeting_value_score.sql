@@ -59,7 +59,7 @@
 --    its own type's norm" rather than raw headcount (which would just
 --    reward/penalize all_hands meetings for being large by nature).
 --    This is the direct cost-driver signal: extra attendees multiply
---    duration_hours x hourly_rate linearly, so bloat is real dollars.
+--    duration_hours x hourly_rate linearly, so bloat is real INR.
 --
 -- 3. IS_RECURRING (compounding points, weight 25%)
 --    A recurring meeting's cost is not a one-off; it repeats every
@@ -107,6 +107,7 @@ signal_points AS (
         mc.meeting_type,
         mc.organizer_seniority,
         mc.is_recurring,
+        mc.recurring_series_id,
         mc.duration_hours,
         mc.attendee_count,
         mc.meeting_cost,
@@ -166,6 +167,7 @@ SELECT
     meeting_type,
     organizer_seniority,
     is_recurring,
+    recurring_series_id,
     duration_hours,
     attendee_count,
     meeting_cost,
@@ -182,7 +184,7 @@ ORDER BY meeting_burn_score DESC, meeting_cost DESC;
 -- HEADLINE FINDING QUERY
 -- Top 10 "most expensive, highest burn score, recurring" meetings.
 -- This is the money quote for the README / interview: these are meetings
--- that are (a) provably expensive in dollars, (b) scored as structurally
+-- that are (a) provably expensive in INR, (b) scored as structurally
 -- wasteful by type + overstaffing, and (c) repeating — i.e. still bleeding
 -- money every single week this query is re-run.
 -- =============================================================================
@@ -201,6 +203,7 @@ signal_points AS (
         mc.meeting_type,
         mc.organizer_seniority,
         mc.is_recurring,
+        mc.recurring_series_id,
         mc.duration_hours,
         mc.attendee_count,
         mc.meeting_cost,
@@ -313,14 +316,11 @@ LIMIT 10;
 --      <paste the STEP 1-4 query here, ending in ;>
 --      .output stdout
 --
--- 3) Python (works against either backend, and is the most convenient if
---    the Streamlit app is already using pandas/SQLAlchemy):
---      import pandas as pd, sqlite3  # or sqlalchemy.create_engine for Postgres
---      conn = sqlite3.connect("meeting_tax.db")
---      df = pd.read_sql(open("sql/meeting_value_score.sql").read().split(";")[0], conn)
---      df.to_csv("exports/meeting_burn_scores.csv", index=False)
+-- 3) Python (works against either backend):
+--      python scripts/03_build_marts.py
 --
--- Recommended file name: exports/meeting_burn_scores.csv — one row per
--- meeting, so it can be filtered/pivoted directly in the Streamlit app
--- without another join.
+--    That script runs the STEP 1-4 query, adds department_name, and writes
+--    data/processed/meeting_burn_scores.csv. It is the supported export path;
+--    do not paste this whole file into a single read_sql call (it contains
+--    comments and multiple statements).
 -- =============================================================================

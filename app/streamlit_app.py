@@ -53,7 +53,7 @@ MEETING_LOAD_BINS = [0, 5, 10, 15, 20, float("inf")]
 MEETING_LOAD_LABELS = ["0–5 hrs", "5–10 hrs", "10–15 hrs", "15–20 hrs", "20+ hrs"]
 # Groups with fewer survey responses than this are hidden: an average built
 # from a handful of rows would look precise but mean nothing.
-MIN_BAND_SAMPLE = 30
+MIN_BAND_SAMPLE = 100
 
 # Columns from meeting_burn_scores.csv that aren't already in
 # meeting_costs.csv — pulled in via a merge so the app works from one
@@ -209,6 +209,16 @@ span[data-baseweb="tag"] * {
     color: rgba(255, 255, 255, .94);
     margin-top: .5rem;
     max-width: 60rem;
+}
+.mt-banner-note {
+    display: inline-block;
+    margin-top: .9rem;
+    padding: .35rem .7rem;
+    border-radius: 999px;
+    background: rgba(255, 255, 255, .16);
+    color: rgba(255, 255, 255, .95);
+    font-size: .82rem;
+    letter-spacing: .01em;
 }
 .mt-pills {
     display: flex;
@@ -462,19 +472,19 @@ def format_currency_compact(value: float) -> str:
     """Format currency in compact form for dashboard readability."""
     abs_value = abs(value)
     if abs_value >= 1_000_000_000:
-        return f"${value / 1_000_000_000:.1f}B"
+        return f"₹{value / 1_000_000_000:.1f}B"
     if abs_value >= 10_000_000:
-        return f"${value / 1_000_000:.1f}M"
+        return f"₹{value / 1_000_000:.1f}M"
     if abs_value >= 1_000_000:
-        return f"${value / 1_000_000:.2f}M"
+        return f"₹{value / 1_000_000:.2f}M"
     if abs_value >= 1_000:
-        return f"${value / 1_000:.1f}K"
-    return f"${value:,.0f}"
+        return f"₹{value / 1_000:.1f}K"
+    return f"₹{value:,.0f}"
 
 
 def format_currency_full(value: float) -> str:
-    """Format currency with full separators."""
-    return f"${value:,.0f}"
+    """Format Indian-rupee amounts with full separators."""
+    return f"₹{value:,.0f}"
 
 
 def format_p_value(p_value: float) -> str:
@@ -931,8 +941,9 @@ def render_header(pills: list[str]) -> None:
     st.markdown(
         '<div class="mt-banner">'
         '<div class="mt-banner-title">🧾 The Meeting Tax</div>'
-        '<div class="mt-banner-sub">What your meetings actually cost, which ones are worth it, '
+        '<div class="mt-banner-sub">A simulation of what meetings cost, which ones are worth it, '
         "and what cutting the worst ones would save.</div>"
+        '<div class="mt-banner-note">Synthetic data · all amounts in INR (₹) · not a real company</div>'
         f'<div class="mt-pills">{pills_html}</div>'
         "</div>",
         unsafe_allow_html=True,
@@ -976,7 +987,7 @@ def render_kpis(kpis: dict) -> None:
     with col1:
         st.markdown(
             render_kpi_html(
-                "Projected annual meeting spend",
+                "Projected annual meeting spend (INR)",
                 format_currency_compact(kpis["annual_projected_spend"]),
                 "Yearly run-rate based on the meetings in view. "
                 f"Exact: {format_currency_full(kpis['annual_projected_spend'])}",
@@ -1126,7 +1137,7 @@ def render_department_cost_chart(df: pd.DataFrame, dept_colors: dict[str, str]) 
                 ),
                 tooltip=[
                     alt.Tooltip("department_name:N", title="Department"),
-                    alt.Tooltip("meeting_cost:Q", title="Cost", format="$,.0f"),
+                    alt.Tooltip("meeting_cost:Q", title="Cost (INR)", format=",.0f"),
                 ],
             )
         )
@@ -1135,7 +1146,7 @@ def render_department_cost_chart(df: pd.DataFrame, dept_colors: dict[str, str]) 
             .mark_text(align="left", dx=8, fontSize=15, fontWeight="bold", color=COLOR_INK)
             .encode(x=x_enc, y=y_enc, text="label:N")
         )
-        st.altair_chart((bars + labels).properties(height=320), theme=None, width="stretch")
+        st.altair_chart((bars + labels).properties(height=320), theme=None, use_container_width=True)
 
 
 def render_burn_score_distribution(df: pd.DataFrame) -> None:
@@ -1191,7 +1202,7 @@ def render_burn_score_distribution(df: pd.DataFrame) -> None:
             .mark_text(dy=-12, fontSize=15, fontWeight="bold", color=COLOR_INK)
             .encode(x=x_enc, y=y_enc, text="label:N")
         )
-        st.altair_chart((bars + labels).properties(height=320), theme=None, width="stretch")
+        st.altair_chart((bars + labels).properties(height=320), theme=None, use_container_width=True)
 
 
 def render_burn_score_help() -> None:
@@ -1341,7 +1352,7 @@ def render_productivity_section(pulse_df: pd.DataFrame, problem: str | None = No
             st.altair_chart(
                 (bars + value_labels).properties(height=380),
                 theme=None,
-                width="stretch",
+                use_container_width=True,
             )
             st.caption(
                 f"Bars start at zero, so the size of each gap is not exaggerated. "
@@ -1456,8 +1467,9 @@ def main() -> None:
         st.markdown(
             "- **Meeting cost** — each attendee's hourly rate x the meeting's duration, summed per meeting.\n"
             "- **Burn Score (1–5)** — a weighted blend of meeting type (40%), attendee bloat versus that "
-            "type's norm (35%), and whether the meeting recurs (25%), re-bucketed into an even 1–5 scale. "
-            "5 always means the worst 20% of meetings in view.\n"
+            "type's norm (35%), and whether the meeting recurs (25%), re-bucketed into an even 1–5 scale "
+            "across the full dataset. 5 is the highest-burn global quintile (about 20% of all meetings); "
+            "filtered views do not re-score.\n"
             "- **Annual projected spend** — the total cost observed in the selected date range, scaled to "
             "a 365-day run-rate, so windows of different lengths stay comparable.\n"
             "- **What-if savings** — assumes savings scale linearly with the selected reduction in "
@@ -1465,7 +1477,10 @@ def main() -> None:
             "- **Productivity by meeting load** — every pulse-survey response is grouped by the hours that "
             "person spent in meetings that week (0–5, 5–10, 10–15, 15–20, 20+), and each bar is that group's "
             f"average self-reported productivity (1–10). Groups with fewer than {MIN_BAND_SAMPLE} responses are "
-            "hidden. The Pearson r and p-value use every filtered row. Correlation does not imply causation."
+            "hidden. The Pearson r and p-value use every filtered row. Correlation does not imply causation.\n"
+            "- **Data** — every record is synthetic, generated by a seeded script. Weekly meeting hours in "
+            "the pulse survey are aggregated from the meeting log, so the two views always agree. "
+            "All amounts are in Indian rupees (INR)."
         )
 
 

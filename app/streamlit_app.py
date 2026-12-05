@@ -21,7 +21,7 @@ from pathlib import Path
 import altair as alt
 import pandas as pd
 import streamlit as st
-from scipy.stats import pearsonr
+from scipy.stats import pearsonr, spearmanr
 
 # =============================================================================
 # CONSTANTS
@@ -32,6 +32,7 @@ DATA_DIR = APP_DIR.parent / "data" / "processed"
 MEETING_COSTS_CSV = DATA_DIR / "meeting_costs.csv"
 MEETING_BURN_SCORES_CSV = DATA_DIR / "meeting_burn_scores.csv"
 PULSE_CLEAN_CSV = DATA_DIR / "pulse_clean.csv"
+CLEANED_MEETINGS_CSV = DATA_DIR / "meetings_clean.csv"
 ALL_OPTION = "All"
 
 # meeting_burn_score is an NTILE(5) bucket, 5 = worst offender (see
@@ -856,34 +857,22 @@ def compute_whatif_savings(df: pd.DataFrame, filters: dict, cut_percentage: floa
 # =============================================================================
 # TOP OFFENDERS — recurring, highest Burn Index, ranked by cost
 # =============================================================================
-def compute_top_offenders(df: pd.DataFrame, n: int = TOP_OFFENDERS_COUNT) -> pd.DataFrame:
-    """Recurring, highest-Burn-Index meetings, most expensive first.
-
-    Same definition as the "headline finding query" in
-    sql/meeting_value_score.sql — this is what turns the Burn Index from an
-    abstract number into named, concrete meetings someone could actually
-    put on a list to cancel.
-    """
+def compute_top_offenders(df: pd.DataFrame, n: int | None = None) -> pd.DataFrame:
+    """Return the most expensive distinct recurring high-index patterns."""
     mask = df["is_recurring"] & (df["meeting_burn_score"] == HIGH_BURN_SCORE)
-    columns = [
-        "meeting_date",
-        "department_name",
-        "meeting_type",
-        "attendee_count",
-        "duration_hours",
-        "meeting_cost",
-    ]
-    offenders = df.loc[mask, columns].sort_values("meeting_cost", ascending=False).head(n).copy()
-    offenders["meeting_type"] = offenders["meeting_type"].str.replace("_", " ").str.title()
-    return offenders.rename(
-        columns={
-            "meeting_date": "Date",
-            "department_name": "Department",
-            "meeting_type": "Meeting type",
-            "attendee_count": "Attendees",
-            "duration_hours": "Hours",
-            "meeting_cost": "Cost",
-        }
+    grouped = (
+        df.loc[mask]
+        .groupby(["department_name", "meeting_type", "attendee_count", "duration_hours", "meeting_burn_score"], as_index=False)
+        .agg(Occurrences=("meeting_id", "size"), **{"Total cost over period": ("meeting_cost", "sum")})
+    )
+    grouped["Cost per meeting"] = grouped["Total cost over period"] / grouped["Occurrences"]
+    grouped["Capped outlier"] = grouped["duration_hours"] >= 4.0
+    grouped = grouped.sort_values("Total cost over period", ascending=False)
+    if n is not None:
+        grouped = grouped.head(n)
+    return grouped.rename(
+        columns={"department_name": "Department", "meeting_type": "Meeting type", "attendee_count": "Attendees",
+                 "duration_hours": "Hours", "meeting_burn_score": "Burn Index"}
     )
 
 
@@ -926,10 +915,10 @@ def build_productivity_takeaway(summary: pd.DataFrame) -> tuple[str, float]:
     light_band, heavy_band = lightest["load_band"], heaviest["load_band"]
     light_avg, heavy_avg = lightest["avg_productivity"], heaviest["avg_productivity"]
 
-    if abs(gap) < 0.05:
+    if abs(gap) < 0.3:
         sentence = (
-            f"Productivity is about the same whether people spend <b>{light_band}</b> or "
-            f"<b>{heavy_band}</b> a week in meetings ({light_avg:.1f} vs {heavy_avg:.1f} out of 10)."
+            f"Productivity is essentially the same across meeting-load bands "
+            f"({light_avg:.1f} vs {heavy_avg:.1f} out of 10)."
         )
     else:
         direction = "lower" if gap < 0 else "higher"
@@ -1237,41 +1226,51 @@ def render_top_offenders(df: pd.DataFrame, dept_colors: dict[str, str]) -> None:
             "🚨",
             "The worst offenders",
             "#FFE4E6",
-            "Recurring meetings with the highest Burn Index, most expensive first. "
-            "These are the ones to cancel or shrink: the cost repeats every cycle.",
+            "Meeting patterns that repeat most expensively. Candidates to cancel, shrink or make async.",
         )
-        offenders = compute_top_offenders(df)
-        if offenders.empty:
+        patterns = compute_top_offenders(df)
+        if patterns.empty:
             st.info("No recurring, high-burn meetings match the current filters.")
             return
+        offenders = patterns.head(TOP_OFFENDERS_COUNT)
 
-        max_cost = max(float(offenders["Cost"].max()), 1.0)
+        max_cost = max(float(offenders["Total cost over period"].max()), 1.0)
         rows = []
         for rank, row in enumerate(offenders.to_dict("records"), start=1):
             dept = str(row["Department"])
             dept_color = dept_colors.get(dept, DEPARTMENT_PALETTE[0])
-            bar_pct = float(row["Cost"]) / max_cost * 100.0
+            bar_pct = float(row["Total cost over period"]) / max_cost * 100.0
+            capped = '<span class="mt-chip">Capped outlier</span>' if row["Capped outlier"] else ""
             rows.append(
                 "<tr>"
                 f'<td><span class="mt-rank">{rank}</span></td>'
-                f"<td>{format_date_plain(row['Date'])}</td>"
                 f'<td><span class="mt-dot" style="background:{dept_color};"></span>{html.escape(dept)}</td>'
                 f'<td><span class="mt-chip">{html.escape(str(row["Meeting type"]))}</span></td>'
                 f"<td>{int(row['Attendees']):,}</td>"
                 f"<td>{float(row['Hours']):.1f}</td>"
-                f'<td><div class="mt-cost">{format_currency_full(float(row["Cost"]))}</div>'
+                f"<td>{int(row['Burn Index'])}</td>"
+                f"<td>{int(row['Occurrences']):,}</td>"
+                f"<td>{format_currency_full(float(row['Cost per meeting']))}</td>"
+                f'<td><div class="mt-cost">{format_currency_full(float(row["Total cost over period"]))}</div>'
                 f'<div class="mt-costbar"><span style="width:{bar_pct:.1f}%;"></span></div></td>'
+                f"<td>{capped}</td>"
                 "</tr>"
             )
 
         header = (
-            "<thead><tr><th>#</th><th>Date</th><th>Department</th><th>Meeting type</th>"
-            "<th>Attendees</th><th>Hours</th><th>Cost</th></tr></thead>"
+            "<thead><tr><th>#</th><th>Department</th><th>Meeting type</th><th>Attendees</th><th>Hours</th>"
+            "<th>Burn Index</th><th>Occurrences</th><th>Cost per meeting</th><th>Total cost over period</th><th>Note</th></tr></thead>"
         )
         # Single unbroken HTML block (no blank lines) so markdown leaves it alone.
         st.markdown(
             f'<div class="mt-table-wrap"><table class="mt-table">{header}<tbody>{"".join(rows)}</tbody></table></div>',
             unsafe_allow_html=True,
+        )
+        st.download_button(
+            "Download full pattern table (CSV)",
+            patterns.to_csv(index=False).encode("utf-8"),
+            file_name="meeting_patterns.csv",
+            mime="text/csv",
         )
 
 
@@ -1300,7 +1299,10 @@ def render_productivity_section(pulse_df: pd.DataFrame, problem: str | None = No
             st.info("No pulse-survey data matches the current filters.")
             return
 
-        pulse = pulse_df[["hours_in_meetings", "self_reported_productivity"]].dropna()
+        pulse_columns = ["hours_in_meetings", "self_reported_productivity"]
+        if "seniority" in pulse_df.columns:
+            pulse_columns.append("seniority")
+        pulse = pulse_df[pulse_columns].dropna(subset=["hours_in_meetings", "self_reported_productivity"])
         if (
             len(pulse) < 3
             or pulse["hours_in_meetings"].nunique() < 2
@@ -1363,10 +1365,13 @@ def render_productivity_section(pulse_df: pd.DataFrame, problem: str | None = No
                 theme=None,
                 use_container_width=True,
             )
-            st.caption(
-                f"Bars start at zero, so the size of each gap is not exaggerated. "
-                f"Groups with fewer than {MIN_BAND_SAMPLE} survey responses are hidden."
-            )
+            banded = pd.cut(pulse["hours_in_meetings"], bins=MEETING_LOAD_BINS, labels=MEETING_LOAD_LABELS, right=False)
+            counts = banded.value_counts().reindex(MEETING_LOAD_LABELS, fill_value=0)
+            hidden = [
+                f"{band}: no responses" if counts[band] == 0 else f"{band}: {int(counts[band])} (<{MIN_BAND_SAMPLE})"
+                for band in MEETING_LOAD_LABELS if counts[band] < MIN_BAND_SAMPLE
+            ]
+            st.caption(f"Bars start at zero. Hidden bands: {'; '.join(hidden) if hidden else 'none'}.")
 
         with tiles_col:
             lightest, heaviest = summary.iloc[0], summary.iloc[-1]
@@ -1380,7 +1385,7 @@ def render_productivity_section(pulse_df: pd.DataFrame, problem: str | None = No
                     tone="green",
                 )
                 + render_tile_html(
-                    f"Heaviest load ({heaviest['load_band']} a week)",
+                    "Heaviest band shown",
                     f"{heaviest['avg_productivity']:.1f} / 10",
                     f"{int(heaviest['responses']):,} survey responses",
                     tone="rose",
@@ -1396,20 +1401,59 @@ def render_productivity_section(pulse_df: pd.DataFrame, problem: str | None = No
 
         with st.expander("For the statistically curious"):
             r, p_value = pearsonr(pulse["hours_in_meetings"], pulse["self_reported_productivity"])
-            s1, s2, s3 = st.columns(3, gap="medium")
+            rho = spearmanr(pulse["hours_in_meetings"], pulse["self_reported_productivity"]).statistic
+            s1, s2, s3, s4 = st.columns(4, gap="medium")
             with s1:
                 st.markdown(render_tile_html("Pearson r", f"{r:.3f}", tone="indigo"), unsafe_allow_html=True)
             with s2:
-                st.markdown(render_tile_html("p-value", format_p_value(p_value), tone="indigo"), unsafe_allow_html=True)
+                st.markdown(render_tile_html("r²", f"{r*r*100:.2f}%", tone="indigo"), unsafe_allow_html=True)
             with s3:
-                st.markdown(
-                    render_tile_html("In plain words", interpret_correlation(r), tone="indigo"),
-                    unsafe_allow_html=True,
-                )
+                st.markdown(render_tile_html("n", f"{len(pulse):,}", tone="indigo"), unsafe_allow_html=True)
+            with s4:
+                st.markdown(render_tile_html("Spearman rho", f"{rho:.3f}", tone="indigo"), unsafe_allow_html=True)
+            st.caption(f"In plain words: {interpret_correlation(r)} · {format_p_value(p_value)}")
+            if "seniority" in pulse.columns:
+                seniority_rows = []
+                for level, group in pulse.groupby("seniority"):
+                    valid = len(group) >= 2 and group["hours_in_meetings"].nunique() > 1 and group["self_reported_productivity"].nunique() > 1
+                    seniority_rows.append({
+                        "Seniority": level,
+                        "Responses": len(group),
+                        "Pearson r": f"{pearsonr(group['hours_in_meetings'], group['self_reported_productivity']).statistic:.3f}" if valid else "N/A",
+                    })
+                st.markdown("**Correlation within each seniority level**")
+                st.dataframe(pd.DataFrame(seniority_rows), hide_index=True, use_container_width=True)
             st.caption(
                 f"Computed on all {len(pulse):,} filtered pulse-survey records (not just the bars above). "
-                "Correlation does not imply causation."
+                "These are repeated weekly responses from the same employees, so p-values overstate the evidence. "
+                "Treat the effect size as the main result. Correlation does not imply causation."
             )
+
+
+# =============================================================================
+# METHODOLOGY NOTES
+# =============================================================================
+@st.cache_data
+def _duration_imputation_summary() -> str:
+    if CLEANED_MEETINGS_CSV.exists():
+        durations = pd.read_csv(CLEANED_MEETINGS_CSV, usecols=["meeting_id", "duration_was_imputed", "duration_outlier_flag"])
+        durations = durations.drop_duplicates("meeting_id")
+        was_imputed = durations["duration_was_imputed"].astype(str).str.lower().isin({"true", "1"})
+        was_capped = durations["duration_outlier_flag"].astype(str).str.lower().isin({"true", "1"})
+        return f"Duration rows: {was_imputed.mean():.1%} imputed and {was_capped.mean():.1%} capped at 4 hours (meeting-level flags)."
+    return "Duration cleaning uses the duration_was_imputed and duration_outlier_flag columns; the cleaned meeting log is not present in this deployment."
+
+
+def _imputation_methodology(pulse_df: pd.DataFrame | None) -> str:
+    notes = [_duration_imputation_summary()]
+    if pulse_df is not None:
+        for column, label in (("productivity_was_imputed", "productivity"), ("burnout_was_imputed", "burnout")):
+            if column in pulse_df.columns:
+                flag = pulse_df[column].astype(str).str.lower().isin({"true", "1"})
+                notes.append(f"Pulse {label} values: {flag.mean():.1%} imputed (flagged rows).")
+            else:
+                notes.append(f"Pulse {label} imputation flag is not available in the loaded data.")
+    return " ".join(notes)
 
 
 # =============================================================================
@@ -1442,6 +1486,17 @@ def main() -> None:
 
     filters = render_sidebar_filters(df)
     render_header(build_filter_pills(filters, df))
+    pulse_df, pulse_problem = load_pulse_data_safely()
+    with st.expander("Methodology & limitations"):
+        st.markdown(
+            "All records are synthetic and generated by a seeded script. Pulse meeting hours are aggregated from the meeting log. "
+            "Recurring-series IDs are synthetic grouping keys, not real calendar series.\n\n"
+            "Burn Index weights are arbitrary judgment calls and have not been validated. What-if savings are a gross linear estimate; "
+            "they do not include the cost of replacing meetings with async work. Durations and pulse outcomes may be imputed; "
+            f"{_imputation_methodology(pulse_df if pulse_problem is None else None)}\n\n"
+            "Correlation is not causation. Employee-week records repeat across employees, so statistical significance can overstate evidence. "
+            "Treat effect sizes as the main result. Currency is INR (₹)."
+        )
     filtered_df = apply_filters(df, filters)
 
     if filtered_df.empty:
@@ -1469,31 +1524,8 @@ def main() -> None:
     render_top_offenders(filtered_df, dept_colors)
 
     st.write("")
-    pulse_df, pulse_problem = load_pulse_data_safely()
     filtered_pulse_df = filter_pulse_data(pulse_df, filters) if pulse_problem is None else pulse_df
     render_productivity_section(filtered_pulse_df, pulse_problem)
-
-    st.write("")
-    with st.expander("How the numbers are calculated"):
-        st.markdown(
-            "- **Meeting cost** — each attendee's hourly rate x the meeting's duration, summed per meeting.\n"
-            "- **Burn Index (heuristic, 1–5)** — a weighted blend of meeting type (40%), attendee bloat versus that "
-            "type's norm (35%), and whether the meeting recurs (25%), re-bucketed into an even 1–5 scale "
-            "across the full dataset into five equal-sized groups; filtered views do not re-score, so level 5 "
-            "can be more or less than 20% of a filtered view. The weights are judgment calls, not fitted.\n"
-            "- **Annual projected spend** — the total cost observed in the selected date range, scaled to "
-            "a 365-day run-rate, so windows of different lengths stay comparable.\n"
-            "- **What-if savings** — assumes savings scale linearly with the selected reduction in "
-            "recurring status-update meetings.\n"
-            "- **Productivity by meeting load** — every pulse-survey response is grouped by the hours that "
-            "person spent in meetings that week (0–5, 5–10, 10–15, 15–20, 20+), and each bar is that group's "
-            f"average self-reported productivity (1–10). Groups with fewer than {MIN_BAND_SAMPLE} responses are "
-            "hidden. The Pearson r and p-value use every filtered row. Correlation does not imply causation.\n"
-            "- **Data** — every record is synthetic, generated by a seeded script. Weekly meeting hours in "
-            "the pulse survey are aggregated from the meeting log, so the two views always agree. "
-            "All amounts are in Indian rupees (INR)."
-        )
-
 
 if __name__ == "__main__":
     main()

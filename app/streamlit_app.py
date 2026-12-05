@@ -1,11 +1,24 @@
-"""The Meeting Tax Streamlit dashboard."""
+"""The Meeting Tax — Streamlit dashboard (colorful, full-width edition).
+
+Visual identity
+---------------
+A bold, colorful "money report" that fills the whole screen:
+  * a deep-violet -> magenta banner up top that carries the title,
+  * four solid-color KPI cards (violet, rose, teal, fuchsia),
+  * white section cards, each with its own colored top edge,
+  * green reserved for savings, rose reserved for "this is costing you".
+
+Text is deliberately large and dark-on-light (or white-on-saturated) so
+everything is readable at a glance. The default Streamlit chrome (menu,
+Deploy button, footer) is hidden.
+"""
 
 from __future__ import annotations
 
+import html
 from pathlib import Path
 
 import altair as alt
-import numpy as np
 import pandas as pd
 import streamlit as st
 from scipy.stats import pearsonr
@@ -25,6 +38,7 @@ ALL_OPTION = "All"
 # sql/meeting_value_score.sql). This is the threshold used for the
 # "% of spend from high-burn meetings" KPI below.
 HIGH_BURN_SCORE = 5
+TOP_OFFENDERS_COUNT = 10
 
 # The meeting_type the "what-if" slider targets — see
 # sql/meeting_value_score.sql's header for why status_update is the
@@ -32,12 +46,14 @@ HIGH_BURN_SCORE = 5
 WHATIF_TARGET_MEETING_TYPE = "status_update"
 WHATIF_DEFAULT_CUT_PCT = 50
 
-# Scatter charts get slow/heavy in the browser past a few thousand points,
-# so the productivity chart plots a fixed random sample while still
-# computing the Pearson correlation over the full (unsampled) filtered
-# data. Seeded for a stable-looking chart across reruns.
-SCATTER_SAMPLE_SIZE = 3000
-SCATTER_SAMPLE_RANDOM_STATE = 42
+# Productivity chart: people are grouped by how many hours a week they spend
+# in meetings, and we show the average productivity score of each group.
+# Right-open bins, so "5–10 hrs" means 5 <= hours < 10.
+MEETING_LOAD_BINS = [0, 5, 10, 15, 20, float("inf")]
+MEETING_LOAD_LABELS = ["0–5 hrs", "5–10 hrs", "10–15 hrs", "15–20 hrs", "20+ hrs"]
+# Groups with fewer survey responses than this are hidden: an average built
+# from a handful of rows would look precise but mean nothing.
+MIN_BAND_SAMPLE = 30
 
 # Columns from meeting_burn_scores.csv that aren't already in
 # meeting_costs.csv — pulled in via a merge so the app works from one
@@ -68,11 +84,380 @@ PULSE_REQUIRED_COLUMNS = {
     "self_reported_productivity",
 }
 
+# ---------------------------------------------------------------------------
+# VISUAL IDENTITY
+# ---------------------------------------------------------------------------
+COLOR_INK = "#111827"
+COLOR_INK_SOFT = "#374151"
+COLOR_RULE = "#E5E7EB"
+COLOR_VIOLET = "#7C3AED"
+COLOR_ROSE = "#E11D48"
+COLOR_GREEN = "#059669"
+
+# One color per department, assigned by alphabetical order so a department
+# keeps the same color in every chart and table regardless of filters.
+DEPARTMENT_PALETTE = [
+    "#4F46E5",  # indigo
+    "#EC4899",  # pink
+    "#F59E0B",  # amber
+    "#10B981",  # emerald
+    "#06B6D4",  # cyan
+    "#8B5CF6",  # violet
+    "#EF4444",  # red
+    "#84CC16",  # lime
+    "#F97316",  # orange
+    "#14B8A6",  # teal
+]
+
+# 1 (fine) -> 5 (worst): a green-to-red traffic-light ramp. Reused for the
+# meeting-load groups (light load = green, heavy load = red).
+RAMP_GOOD_TO_BAD = ["#10B981", "#84CC16", "#FBBF24", "#F97316", "#E11D48"]
+BURN_SCORE_COLORS = RAMP_GOOD_TO_BAD
+MEETING_LOAD_COLORS = RAMP_GOOD_TO_BAD
+
+CUSTOM_CSS = """
+<style>
+@import url('https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,600;12..96,700;12..96,800&family=Inter:wght@400;500;600;700&display=swap');
+
+/* ------------------------------------------------------------------ page */
+.stApp {
+    background: linear-gradient(135deg, #EEF2FF 0%, #FDF2F8 48%, #ECFEFF 100%);
+    background-attachment: fixed;
+    color-scheme: light;
+}
+.stApp, .stApp p, .stApp label, .stApp li, .stApp input, .stApp button,
+[data-testid="stMarkdownContainer"], [data-testid="stWidgetLabel"] {
+    font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+}
+[data-testid="stMarkdownContainer"] p,
+[data-testid="stMarkdownContainer"] li {
+    color: #1F2937;
+    font-size: 1.05rem;
+    line-height: 1.55;
+}
+
+/* Hide the default Streamlit chrome so it stops looking like Streamlit */
+#MainMenu, footer, .stAppDeployButton,
+[data-testid="stToolbar"], [data-testid="stDecoration"],
+[data-testid="stStatusWidget"] {
+    display: none !important;
+}
+[data-testid="stHeader"] {
+    background: transparent !important;
+}
+
+/* Use the WHOLE screen instead of a narrow centered column */
+.block-container,
+[data-testid="stMainBlockContainer"] {
+    max-width: 100% !important;
+    padding: 1rem 2.5rem 3rem 2.5rem !important;
+}
+
+/* --------------------------------------------------------------- sidebar */
+[data-testid="stSidebar"] {
+    background: linear-gradient(180deg, #312E81 0%, #5B21B6 55%, #9D174D 100%);
+    border-right: none;
+}
+[data-testid="stSidebar"] [data-testid="stWidgetLabel"] p,
+[data-testid="stSidebar"] label p {
+    color: #FFFFFF !important;
+    font-size: 1.02rem !important;
+    font-weight: 600 !important;
+}
+.mt-side-title {
+    font-family: 'Bricolage Grotesque', 'Inter', sans-serif;
+    font-size: 1.6rem;
+    font-weight: 800;
+    color: #FFFFFF;
+    margin: .2rem 0 .2rem 0;
+}
+.mt-side-sub {
+    font-size: .95rem;
+    line-height: 1.45;
+    color: rgba(255, 255, 255, .92);
+    margin-bottom: .8rem;
+}
+/* selected values in the multiselects */
+span[data-baseweb="tag"] {
+    background-color: #4F46E5 !important;
+    border-radius: 8px !important;
+}
+span[data-baseweb="tag"],
+span[data-baseweb="tag"] * {
+    color: #FFFFFF !important;
+    font-weight: 600 !important;
+}
+
+/* ---------------------------------------------------------- banner (top) */
+.mt-banner {
+    background: linear-gradient(115deg, #312E81 0%, #6D28D9 52%, #DB2777 100%);
+    border-radius: 28px;
+    padding: 1.9rem 2.3rem 1.7rem 2.3rem;
+    margin-bottom: 2rem;
+    box-shadow: 0 14px 34px rgba(109, 40, 217, .28);
+}
+.mt-banner-title {
+    font-family: 'Bricolage Grotesque', 'Inter', sans-serif;
+    font-size: 3rem;
+    font-weight: 800;
+    line-height: 1.1;
+    color: #FFFFFF;
+}
+.mt-banner-sub {
+    font-size: 1.2rem;
+    line-height: 1.45;
+    color: rgba(255, 255, 255, .94);
+    margin-top: .5rem;
+    max-width: 60rem;
+}
+.mt-pills {
+    display: flex;
+    flex-wrap: wrap;
+    gap: .55rem;
+    margin-top: 1.1rem;
+}
+.mt-pill {
+    background: rgba(255, 255, 255, .20);
+    border: 1px solid rgba(255, 255, 255, .45);
+    color: #FFFFFF;
+    padding: .32rem .9rem;
+    border-radius: 999px;
+    font-size: .95rem;
+    font-weight: 600;
+}
+
+/* -------------------------------------------------------------- KPI cards */
+.mt-kpi {
+    border-radius: 22px;
+    padding: 1.3rem 1.5rem;
+    min-height: 235px;
+    /* Streamlit trims 1rem off the bottom of every markdown block; give it back */
+    margin-bottom: 1rem;
+    box-shadow: 0 10px 26px rgba(17, 24, 39, .16);
+}
+.mt-kpi-label {
+    color: #FFFFFF;
+    font-size: 1.05rem;
+    font-weight: 700;
+}
+.mt-kpi-value {
+    font-family: 'Bricolage Grotesque', 'Inter', sans-serif;
+    color: #FFFFFF;
+    font-size: 2.7rem;
+    font-weight: 800;
+    line-height: 1.15;
+    margin: .4rem 0 .45rem 0;
+    font-variant-numeric: tabular-nums;
+}
+.mt-kpi--hero .mt-kpi-value { font-size: 4rem; }
+.mt-kpi-sub {
+    color: rgba(255, 255, 255, .96);
+    font-size: .98rem;
+    line-height: 1.45;
+}
+.mt-kpi--violet  { background: linear-gradient(135deg, #4338CA 0%, #7C3AED 100%); }
+.mt-kpi--rose    { background: linear-gradient(135deg, #BE123C 0%, #E11D48 100%); }
+.mt-kpi--teal    { background: linear-gradient(135deg, #0F766E 0%, #0E7490 100%); }
+.mt-kpi--fuchsia { background: linear-gradient(135deg, #A21CAF 0%, #C026D3 100%); }
+
+/* ------------------------------------------------------- section cards */
+[class*="st-key-card"] {
+    background: #FFFFFF;
+    border-radius: 18px;
+    border-top: 6px solid #7C3AED;
+    padding: 1.4rem 1.7rem 1.3rem 1.7rem;
+    box-shadow: 0 8px 22px rgba(49, 46, 129, .10);
+}
+[class*="st-key-card"][class*="whatif"]       { border-top-color: #7C3AED; background: linear-gradient(180deg, #F5F3FF 0%, #FFFFFF 38%); }
+[class*="st-key-card"][class*="dept"]         { border-top-color: #EC4899; }
+[class*="st-key-card"][class*="burn"]         { border-top-color: #F97316; }
+[class*="st-key-card"][class*="offenders"]    { border-top-color: #E11D48; }
+[class*="st-key-card"][class*="productivity"] { border-top-color: #06B6D4; }
+
+.mt-title {
+    font-family: 'Bricolage Grotesque', 'Inter', sans-serif;
+    font-size: 1.65rem;
+    font-weight: 700;
+    color: #111827;
+    display: flex;
+    align-items: center;
+    gap: .65rem;
+    margin: 0 0 .25rem 0;
+}
+.mt-title-chip {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 2.4rem;
+    height: 2.4rem;
+    border-radius: 12px;
+    font-size: 1.3rem;
+}
+.mt-intro {
+    color: #374151;
+    font-size: 1.05rem;
+    line-height: 1.5;
+    margin: 0 0 .9rem 0;
+}
+
+/* ------------------------------------------------------------ stat tiles */
+.mt-tile {
+    border-radius: 12px;
+    border-left: 6px solid;
+    padding: .9rem 1.15rem;
+    min-height: 7.6rem;
+    margin-bottom: 1rem;
+}
+.mt-stack {
+    display: flex;
+    flex-direction: column;
+    gap: .8rem;
+    margin-bottom: 1rem;
+}
+.mt-stack .mt-tile { margin-bottom: 0; }
+.mt-tile-label { font-size: 1rem; font-weight: 600; color: #374151; }
+.mt-tile-value {
+    font-family: 'Bricolage Grotesque', 'Inter', sans-serif;
+    font-size: 2.1rem;
+    font-weight: 700;
+    line-height: 1.2;
+    color: #111827;
+    font-variant-numeric: tabular-nums;
+}
+.mt-tile-sub { font-size: .92rem; color: #4B5563; margin-top: .1rem; }
+.mt-tile--indigo { background: #EEF2FF; border-color: #4F46E5; }
+.mt-tile--amber  { background: #FFFBEB; border-color: #F59E0B; }
+.mt-tile--blue   { background: #EFF6FF; border-color: #2563EB; }
+.mt-tile--rose   { background: #FFF1F2; border-color: #E11D48; }
+.mt-tile--teal   { background: #F0FDFA; border-color: #0D9488; }
+.mt-tile--green  { background: #ECFDF5; border-color: #059669; }
+.mt-tile--solid-green {
+    background: linear-gradient(135deg, #047857 0%, #059669 100%);
+    border-color: #064E3B;
+}
+.mt-tile--solid-green .mt-tile-label,
+.mt-tile--solid-green .mt-tile-value,
+.mt-tile--solid-green .mt-tile-sub { color: #FFFFFF; }
+
+/* --------------------------------------------------- plain-English callout */
+.mt-insight {
+    background: linear-gradient(90deg, #F5F3FF 0%, #FFF1F2 100%);
+    border-left: 6px solid #7C3AED;
+    border-radius: 12px;
+    padding: 1rem 1.3rem;
+    font-size: 1.25rem;
+    line-height: 1.5;
+    font-weight: 500;
+    color: #1F2937;
+    margin-bottom: 1rem;
+}
+.mt-insight b { color: #6D28D9; font-weight: 700; }
+
+/* ---------------------------------------------------- worst offenders table */
+.mt-table-wrap { overflow-x: auto; }
+.mt-table {
+    width: 100%;
+    border-collapse: separate !important;
+    border-spacing: 0 8px !important;
+    border: none !important;
+    font-size: 1.02rem;
+}
+.mt-table th {
+    text-align: left;
+    color: #4B5563 !important;
+    font-size: .95rem;
+    font-weight: 700;
+    padding: .2rem .9rem;
+    background: transparent !important;
+    border: none !important;
+}
+.mt-table td {
+    background: #FFF1F2 !important;
+    color: #1F2937 !important;
+    padding: .75rem .9rem;
+    border: none !important;
+    vertical-align: middle;
+    font-variant-numeric: tabular-nums;
+}
+.mt-table td:first-child { border-radius: 12px 0 0 12px; }
+.mt-table td:last-child  { border-radius: 0 12px 12px 0; }
+.mt-rank {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 2rem;
+    height: 2rem;
+    border-radius: 50%;
+    background: #E11D48;
+    color: #FFFFFF;
+    font-weight: 700;
+}
+.mt-dot {
+    display: inline-block;
+    width: .8rem;
+    height: .8rem;
+    border-radius: 50%;
+    margin-right: .5rem;
+    vertical-align: middle;
+}
+.mt-chip {
+    display: inline-block;
+    padding: .22rem .75rem;
+    border-radius: 999px;
+    font-size: .92rem;
+    font-weight: 600;
+    background: #EDE9FE;
+    color: #5B21B6;
+}
+.mt-cost { font-weight: 700; color: #9F1239; }
+.mt-costbar {
+    height: 8px;
+    border-radius: 999px;
+    background: #FECDD3;
+    margin-top: .35rem;
+    min-width: 8rem;
+}
+.mt-costbar > span {
+    display: block;
+    height: 100%;
+    border-radius: 999px;
+    background: linear-gradient(90deg, #F97316, #E11D48);
+}
+
+/* --------------------------------------------------------------- widgets */
+[data-testid="stExpander"] {
+    border: 1px solid #E5E7EB !important;
+    border-radius: 14px !important;
+    background: #F9FAFB;
+}
+[data-testid="stExpander"] summary p {
+    font-size: 1.02rem !important;
+    font-weight: 600 !important;
+    color: #1F2937 !important;
+}
+[data-testid="stSlider"] [data-testid="stWidgetLabel"] p {
+    font-size: 1.1rem !important;
+    font-weight: 600 !important;
+    color: #1F2937 !important;
+}
+[data-testid="stCaptionContainer"] {
+    opacity: 1 !important;
+}
+[data-testid="stCaptionContainer"] p {
+    font-size: .98rem !important;
+    color: #374151 !important;
+}
+</style>
+"""
+
 
 class DataValidationError(ValueError):
     """Raised when required data files or columns are not available/valid."""
 
 
+# =============================================================================
+# FORMATTING HELPERS
+# =============================================================================
 def format_currency_compact(value: float) -> str:
     """Format currency in compact form for dashboard readability."""
     abs_value = abs(value)
@@ -97,6 +482,11 @@ def format_p_value(p_value: float) -> str:
     return "p < 0.001" if p_value < 0.001 else f"p = {p_value:.3f}"
 
 
+def format_date_plain(d) -> str:
+    """'Jan 5, 2024' — avoids strftime's platform-specific no-padding flags."""
+    return f"{d.strftime('%b')} {d.day}, {d.year}"
+
+
 def interpret_correlation(r_value: float) -> str:
     """Return a concise interpretation based on Pearson's r."""
     strength = abs(r_value)
@@ -116,9 +506,6 @@ def interpret_correlation(r_value: float) -> str:
     elif r_value < 0:
         direction = "negative"
     else:
-        direction = "no linear"
-
-    if direction == "no linear":
         return "No linear association between meeting hours and self-reported productivity."
     return f"{strength_text} {direction} association between meeting hours and self-reported productivity."
 
@@ -139,6 +526,50 @@ def _normalize_multiselect_selection(selected_values: list[str], all_values: lis
     if not selected_values or ALL_OPTION in selected_values:
         return all_values
     return selected_values
+
+
+def build_department_colors(df: pd.DataFrame) -> dict[str, str]:
+    """Stable department -> color map, built from the UNFILTERED data."""
+    names = sorted(df["department_name"].dropna().unique())
+    return {name: DEPARTMENT_PALETTE[i % len(DEPARTMENT_PALETTE)] for i, name in enumerate(names)}
+
+
+# =============================================================================
+# ALTAIR THEME — one shared look for every chart on the page
+# (charts are drawn with theme=None so Streamlit's own theme doesn't
+# override this and shrink/fade the labels)
+# =============================================================================
+@alt.theme.register("meeting_tax", enable=True)
+def _meeting_tax_altair_theme() -> alt.theme.ThemeConfig:
+    # Altair themes must wrap their settings in a top-level "config" key;
+    # without it the settings are silently ignored.
+    return alt.theme.ThemeConfig({
+        "config": {
+            "background": "transparent",
+            "font": "Inter, sans-serif",
+            "axis": {
+                "labelFont": "Inter, sans-serif",
+                "titleFont": "Inter, sans-serif",
+                "labelColor": COLOR_INK,
+                "titleColor": COLOR_INK,
+                "labelFontSize": 14,
+                "titleFontSize": 15,
+                "titleFontWeight": 600,
+                "titlePadding": 12,
+                "gridColor": COLOR_RULE,
+                "domainColor": "#9CA3AF",
+                "tickColor": "#9CA3AF",
+            },
+            "legend": {
+                "labelFont": "Inter, sans-serif",
+                "titleFont": "Inter, sans-serif",
+                "labelColor": COLOR_INK,
+                "titleColor": COLOR_INK,
+                "labelFontSize": 14,
+            },
+            "view": {"stroke": "transparent"},
+        }
+    })
 
 
 # =============================================================================
@@ -193,6 +624,18 @@ def load_pulse_data() -> pd.DataFrame:
     return pulse_df
 
 
+def load_pulse_data_safely() -> tuple[pd.DataFrame, str | None]:
+    """Load pulse data; on failure return an empty frame plus a readable reason."""
+    try:
+        return load_pulse_data(), None
+    except FileNotFoundError as exc:
+        return pd.DataFrame(), f"{exc}. The productivity section needs pulse_clean.csv."
+    except (pd.errors.EmptyDataError, pd.errors.ParserError) as exc:
+        return pd.DataFrame(), f"Unable to parse pulse_clean.csv: {exc}"
+    except DataValidationError as exc:
+        return pd.DataFrame(), str(exc)
+
+
 # =============================================================================
 # SIDEBAR FILTERS
 # =============================================================================
@@ -203,8 +646,12 @@ def render_sidebar_filters(df: pd.DataFrame) -> dict:
     (what the user sees) is decoupled from the filtering logic (what
     happens to the data) — makes both easier to extend/test independently.
     """
-    st.sidebar.header("Filters")
-    st.sidebar.caption("Default is organization-wide view across all data.")
+    st.sidebar.markdown(
+        '<div class="mt-side-title">🎛️ Filters</div>'
+        '<div class="mt-side-sub">Pick a team, a meeting type or a date range. '
+        "Every number and chart on the page updates.</div>",
+        unsafe_allow_html=True,
+    )
 
     departments = sorted(df["department_name"].dropna().unique())
     selected_departments_raw = st.sidebar.multiselect(
@@ -247,6 +694,25 @@ def render_sidebar_filters(df: pd.DataFrame) -> dict:
     }
 
 
+def build_filter_pills(filters: dict, df: pd.DataFrame) -> list[str]:
+    """Short plain-English summary of what's currently being shown."""
+    n_departments = df["department_name"].dropna().nunique()
+    n_types = df["meeting_type"].dropna().nunique()
+
+    if len(filters["departments"]) == n_departments:
+        dept_text = "All departments"
+    else:
+        dept_text = f"{len(filters['departments'])} of {n_departments} departments"
+
+    if len(filters["meeting_types"]) == n_types:
+        type_text = "All meeting types"
+    else:
+        type_text = f"{len(filters['meeting_types'])} of {n_types} meeting types"
+
+    date_text = f"{format_date_plain(filters['start_date'])} to {format_date_plain(filters['end_date'])}"
+    return [date_text, dept_text, type_text]
+
+
 # =============================================================================
 # FILTERING
 # =============================================================================
@@ -281,19 +747,10 @@ def filter_pulse_data(pulse_df: pd.DataFrame, filters: dict) -> pd.DataFrame:
 def _annualization_factor(df: pd.DataFrame) -> float:
     """Scale factor to project a date-range total up/down to a 365-day run-rate.
 
-    THE BUG (root cause): this used to take `filters` (the sidebar widget's
-    selected start/end dates) and compute days_in_range from THAT, while the
-    cost total it scales is summed from a separate dataframe `df`. Those two
-    happened to agree for this dataset (which has zero date gaps), but they
-    are not the same source of truth — anything that makes the dataframe's
-    actual populated date span diverge from the widget's selected boundary
-    (sparser filters, data gaps, the widget's transient single-date state
-    before both range ends are picked) would silently scale by the wrong
-    number of days. THE FIX: derive days_in_range from `df["meeting_date"]`
-    itself — the exact data being summed — so the denominator can never
-    disagree with the numerator, regardless of what filters produced `df`.
-    Shared by compute_kpis() and compute_whatif_savings() so both KPI cards
-    and the what-if slider use identical annualization logic.
+    Derives days_in_range from `df["meeting_date"]` itself — the exact data
+    being summed — so the denominator can never disagree with the numerator,
+    regardless of what filters produced `df`. Shared by compute_kpis() and
+    compute_whatif_savings() so both use identical annualization logic.
     """
     days_in_range = (df["meeting_date"].max() - df["meeting_date"].min()).days + 1
     days_in_range = max(days_in_range, 1)
@@ -320,12 +777,14 @@ def compute_kpis(df: pd.DataFrame, filters: dict) -> dict:
     annualized_high_burn_spend = high_burn_cost * annualization_factor
     pct_high_burn_spend = (high_burn_cost / total_cost * 100.0) if total_cost > 0 else 0.0
 
+    meetings_in_view = int(len(df))
     return {
         "annual_projected_spend": annual_projected_spend,
         "annualized_high_burn_spend": annualized_high_burn_spend,
         "high_burn_spend": high_burn_cost,
         "pct_high_burn_spend": pct_high_burn_spend,
-        "meetings_in_view": int(len(df)),
+        "meetings_in_view": meetings_in_view,
+        "avg_meeting_cost": (total_cost / meetings_in_view) if meetings_in_view else 0.0,
     }
 
 
@@ -340,7 +799,7 @@ def compute_whatif_savings(df: pd.DataFrame, filters: dict, cut_percentage: floa
     recurring_points=5) is the canonical "this could have been an email"
     case that also keeps repeating. Uses the same annualization logic as
     compute_kpis() so the projected savings is directly comparable to the
-    "Total Annual Projected Meeting Spend" KPI.
+    "Projected annual meeting spend" KPI.
 
     `filters` is accepted (but no longer used for annualization — see
     _annualization_factor()) purely to keep this function's signature
@@ -355,6 +814,7 @@ def compute_whatif_savings(df: pd.DataFrame, filters: dict, cut_percentage: floa
         # against calling .min()/.max() on an empty date column.
         return {
             "n_target_meetings": 0,
+            "n_meetings_cut": 0,
             "annualized_target_cost": 0.0,
             "projected_annual_savings": 0.0,
         }
@@ -364,50 +824,212 @@ def compute_whatif_savings(df: pd.DataFrame, filters: dict, cut_percentage: floa
     annualization_factor = _annualization_factor(target_df)
     annualized_target_cost = float(target_df["meeting_cost"].sum()) * annualization_factor
     projected_annual_savings = annualized_target_cost * (cut_percentage / 100.0)
+    n_target = int(len(target_df))
 
     return {
-        "n_target_meetings": int(len(target_df)),
+        "n_target_meetings": n_target,
+        "n_meetings_cut": int(round(n_target * cut_percentage / 100.0)),
         "annualized_target_cost": annualized_target_cost,
         "projected_annual_savings": projected_annual_savings,
     }
 
 
 # =============================================================================
-# RENDERING
+# TOP OFFENDERS — recurring, worst Burn Score, ranked by cost
 # =============================================================================
+def compute_top_offenders(df: pd.DataFrame, n: int = TOP_OFFENDERS_COUNT) -> pd.DataFrame:
+    """Recurring, highest-Burn-Score meetings, most expensive first.
+
+    Same definition as the "headline finding query" in
+    sql/meeting_value_score.sql — this is what turns "Burn Score" from an
+    abstract number into named, concrete meetings someone could actually
+    put on a list to cancel.
+    """
+    mask = df["is_recurring"] & (df["meeting_burn_score"] == HIGH_BURN_SCORE)
+    columns = [
+        "meeting_date",
+        "department_name",
+        "meeting_type",
+        "attendee_count",
+        "duration_hours",
+        "meeting_cost",
+    ]
+    offenders = df.loc[mask, columns].sort_values("meeting_cost", ascending=False).head(n).copy()
+    offenders["meeting_type"] = offenders["meeting_type"].str.replace("_", " ").str.title()
+    return offenders.rename(
+        columns={
+            "meeting_date": "Date",
+            "department_name": "Department",
+            "meeting_type": "Meeting type",
+            "attendee_count": "Attendees",
+            "duration_hours": "Hours",
+            "meeting_cost": "Cost",
+        }
+    )
+
+
+# =============================================================================
+# PRODUCTIVITY — average score by weekly meeting load
+# =============================================================================
+def compute_productivity_by_load(pulse: pd.DataFrame) -> pd.DataFrame:
+    """Group survey rows by weekly meeting hours; average productivity per group.
+
+    Returns one row per meeting-load group that has at least MIN_BAND_SAMPLE
+    responses, in light-to-heavy order.
+    """
+    banded = pulse.assign(
+        load_band=pd.cut(
+            pulse["hours_in_meetings"],
+            bins=MEETING_LOAD_BINS,
+            labels=MEETING_LOAD_LABELS,
+            right=False,
+        )
+    )
+    summary = (
+        banded.groupby("load_band", observed=True)["self_reported_productivity"]
+        .agg(avg_productivity="mean", responses="count")
+        .reset_index()
+    )
+    summary["load_band"] = summary["load_band"].astype(str)
+    summary = summary[summary["responses"] >= MIN_BAND_SAMPLE].reset_index(drop=True)
+    summary["label"] = summary["avg_productivity"].map(lambda v: f"{v:.1f}")
+    return summary
+
+
+def build_productivity_takeaway(summary: pd.DataFrame) -> tuple[str, float]:
+    """One plain-English sentence comparing lightest vs heaviest meeting load.
+
+    Returns (html_sentence, gap) where gap = heaviest avg - lightest avg.
+    """
+    lightest = summary.iloc[0]
+    heaviest = summary.iloc[-1]
+    gap = float(heaviest["avg_productivity"] - lightest["avg_productivity"])
+    light_band, heavy_band = lightest["load_band"], heaviest["load_band"]
+    light_avg, heavy_avg = lightest["avg_productivity"], heaviest["avg_productivity"]
+
+    if abs(gap) < 0.05:
+        sentence = (
+            f"Productivity is about the same whether people spend <b>{light_band}</b> or "
+            f"<b>{heavy_band}</b> a week in meetings ({light_avg:.1f} vs {heavy_avg:.1f} out of 10)."
+        )
+    else:
+        direction = "lower" if gap < 0 else "higher"
+        sentence = (
+            f"People in meetings <b>{heavy_band}</b> a week rate their productivity "
+            f"<b>{abs(gap):.1f} points {direction}</b> than people in meetings "
+            f"<b>{light_band}</b> a week ({heavy_avg:.1f} vs {light_avg:.1f} out of 10)."
+        )
+    return sentence, gap
+
+
+# =============================================================================
+# RENDERING — small HTML helpers
+# =============================================================================
+def render_header(pills: list[str]) -> None:
+    """Full-width gradient banner with the title and a filter summary."""
+    pills_html = "".join(f'<span class="mt-pill">{html.escape(p)}</span>' for p in pills)
+    st.markdown(
+        '<div class="mt-banner">'
+        '<div class="mt-banner-title">🧾 The Meeting Tax</div>'
+        '<div class="mt-banner-sub">What your meetings actually cost, which ones are worth it, '
+        "and what cutting the worst ones would save.</div>"
+        f'<div class="mt-pills">{pills_html}</div>'
+        "</div>",
+        unsafe_allow_html=True,
+    )
+
+
+def render_section_title(icon: str, title: str, chip_bg: str, intro: str | None = None) -> None:
+    intro_html = f'<div class="mt-intro">{intro}</div>' if intro else ""
+    st.markdown(
+        f'<div class="mt-title"><span class="mt-title-chip" style="background:{chip_bg};">{icon}</span>'
+        f"{html.escape(title)}</div>{intro_html}",
+        unsafe_allow_html=True,
+    )
+
+
+def render_kpi_html(label: str, value: str, sub: str, tone: str, hero: bool = False) -> str:
+    hero_class = " mt-kpi--hero" if hero else ""
+    return (
+        f'<div class="mt-kpi mt-kpi--{tone}{hero_class}">'
+        f'<div class="mt-kpi-label">{label}</div>'
+        f'<div class="mt-kpi-value">{value}</div>'
+        f'<div class="mt-kpi-sub">{sub}</div>'
+        f"</div>"
+    )
+
+
+def render_tile_html(label: str, value: str, sub: str | None = None, tone: str = "indigo") -> str:
+    sub_html = f'<div class="mt-tile-sub">{sub}</div>' if sub else ""
+    return (
+        f'<div class="mt-tile mt-tile--{tone}">'
+        f'<div class="mt-tile-label">{label}</div>'
+        f'<div class="mt-tile-value">{value}</div>'
+        f"{sub_html}"
+        f"</div>"
+    )
+
+
 def render_kpis(kpis: dict) -> None:
-    """Render the top-of-page KPI cards using st.metric."""
-    col1, col2, col3 = st.columns(3)
-    col1.metric(
-        "Projected Annual Meeting Spend",
-        format_currency_compact(kpis["annual_projected_spend"]),
-    )
-    col1.caption(f"Full value: {format_currency_full(kpis['annual_projected_spend'])}")
-
-    col2.metric(
-        f"High-Burn Spend (Score {HIGH_BURN_SCORE})",
-        format_currency_compact(kpis["annualized_high_burn_spend"]),
-    )
-    col2.caption(
-        f"Share of spend: {kpis['pct_high_burn_spend']:.1f}% "
-        f"({format_currency_full(kpis['annualized_high_burn_spend'])} annualized)"
-    )
-
-    col3.metric(
-        "Meetings in View",
-        f"{kpis['meetings_in_view']:,}",
-    )
+    """Four solid-color cards across the full width; the spend card is the hero."""
+    col1, col2, col3, col4 = st.columns([1.6, 1, 1, 1], gap="medium")
+    with col1:
+        st.markdown(
+            render_kpi_html(
+                "Projected annual meeting spend",
+                format_currency_compact(kpis["annual_projected_spend"]),
+                "Yearly run-rate based on the meetings in view. "
+                f"Exact: {format_currency_full(kpis['annual_projected_spend'])}",
+                "violet",
+                hero=True,
+            ),
+            unsafe_allow_html=True,
+        )
+    with col2:
+        st.markdown(
+            render_kpi_html(
+                "Spend on the worst meetings",
+                format_currency_compact(kpis["annualized_high_burn_spend"]),
+                f"{kpis['pct_high_burn_spend']:.1f}% of all meeting spend "
+                f"(Burn Score {HIGH_BURN_SCORE} meetings, per year)",
+                "rose",
+            ),
+            unsafe_allow_html=True,
+        )
+    with col3:
+        st.markdown(
+            render_kpi_html(
+                "Meetings in view",
+                f"{kpis['meetings_in_view']:,}",
+                "Matches the filters on the left",
+                "teal",
+            ),
+            unsafe_allow_html=True,
+        )
+    with col4:
+        st.markdown(
+            render_kpi_html(
+                "Average cost per meeting",
+                format_currency_full(kpis["avg_meeting_cost"]),
+                "Total cost divided by the number of meetings",
+                "fuchsia",
+            ),
+            unsafe_allow_html=True,
+        )
 
 
 def render_whatif_slider(df: pd.DataFrame, filters: dict, kpis: dict) -> None:
     """Render the interactive what-if section."""
-    with st.container(border=True):
-        st.subheader("What If: Cut Recurring Status-Update Meetings?")
-        st.caption(
-            "Estimate potential savings by reducing recurring status-update meetings."
+    with st.container(key="card_whatif"):
+        render_section_title(
+            "✂️",
+            "What if you cut recurring status-update meetings?",
+            "#EDE9FE",
+            'Status updates are the biggest "this could have been an email" category. '
+            "Drag the slider to see what trimming them would save each year.",
         )
         cut_percentage = st.slider(
-            "Reduction in recurring status-update meetings",
+            "Cut recurring status-update meetings by",
             min_value=0,
             max_value=100,
             value=WHATIF_DEFAULT_CUT_PCT,
@@ -416,290 +1038,434 @@ def render_whatif_slider(df: pd.DataFrame, filters: dict, kpis: dict) -> None:
         )
 
         whatif = compute_whatif_savings(df, filters, cut_percentage)
-
         pct_of_annual_spend = (
             whatif["projected_annual_savings"] / kpis["annual_projected_spend"] * 100.0
             if kpis["annual_projected_spend"] > 0
             else 0.0
         )
 
-        col1, col2, col3, col4 = st.columns(4)
-        col1.metric(
-            "Reduction",
-            f"{cut_percentage}%",
-        )
-        col2.metric(
-            "Projected Annual Savings",
-            format_currency_compact(whatif["projected_annual_savings"]),
-        )
-        col2.caption(f"Full value: {format_currency_full(whatif['projected_annual_savings'])}")
-        col3.metric(
-            "Share of Annual Spend",
-            f"{pct_of_annual_spend:.1f}%",
-        )
-        col4.metric(
-            "Recurring Status-Update Meetings Affected",
-            f"{whatif['n_target_meetings']:,}",
-        )
-        st.caption(
-            "Illustrative scenario assuming savings scale linearly with the selected reduction."
-        )
-
-        if whatif["n_target_meetings"] == 0:
-            st.info(
-                "No recurring status-update meetings match the current filters, so projected savings are $0."
+        col1, col2, col3, col4 = st.columns([1, 1.5, 1, 1], gap="medium")
+        with col1:
+            st.markdown(render_tile_html("Cut by", f"{cut_percentage}%", tone="indigo"), unsafe_allow_html=True)
+        with col2:
+            st.markdown(
+                render_tile_html(
+                    "You would save each year",
+                    format_currency_compact(whatif["projected_annual_savings"]),
+                    format_currency_full(whatif["projected_annual_savings"]),
+                    tone="solid-green",
+                ),
+                unsafe_allow_html=True,
+            )
+        with col3:
+            st.markdown(
+                render_tile_html("Share of total spend", f"{pct_of_annual_spend:.1f}%", tone="amber"),
+                unsafe_allow_html=True,
+            )
+        with col4:
+            st.markdown(
+                render_tile_html(
+                    "Meetings cut",
+                    f"{whatif['n_meetings_cut']:,}",
+                    f"of {whatif['n_target_meetings']:,} status updates",
+                    tone="blue",
+                ),
+                unsafe_allow_html=True,
             )
 
+        if whatif["n_target_meetings"] == 0:
+            st.info("No recurring status-update meetings match the current filters, so the savings are zero.")
 
-def render_department_cost_chart(df: pd.DataFrame) -> None:
-    """Render a horizontal bar chart of total meeting cost by department."""
-    st.subheader("Meeting Spend by Department")
-    dept_cost = (
-        df.groupby("department_name", as_index=False)["meeting_cost"]
-        .sum()
-        .sort_values("meeting_cost", ascending=False)
-    )
-    if dept_cost.empty:
-        st.info("No department spend data is available for the selected filters.")
-        return
 
-    chart = (
-        alt.Chart(dept_cost)
-        .mark_bar(color="#2c3e50")
-        .encode(
-            x=alt.X(
-                "meeting_cost:Q",
-                title="Meeting spend",
-                axis=alt.Axis(format="$~s"),
-            ),
-            y=alt.Y("department_name:N", sort="-x", title=None),
-            tooltip=[
-                alt.Tooltip("department_name:N", title="Department"),
-                alt.Tooltip("meeting_cost:Q", title="Cost", format="$,.0f"),
-            ],
+def render_department_cost_chart(df: pd.DataFrame, dept_colors: dict[str, str]) -> None:
+    """Horizontal bars of total meeting cost by department, one color each."""
+    with st.container(key="card_dept"):
+        render_section_title(
+            "🏢",
+            "Spend by department",
+            "#FCE7F3",
+            "Which teams spend the most time (and money) in meetings.",
         )
-        .properties(height=320)
-    )
-    st.altair_chart(chart, use_container_width=True)
+        dept_cost = (
+            df.groupby("department_name", as_index=False)["meeting_cost"]
+            .sum()
+            .sort_values("meeting_cost", ascending=False)
+        )
+        if dept_cost.empty:
+            st.info("No department spend data for the selected filters.")
+            return
+
+        dept_cost["label"] = dept_cost["meeting_cost"].map(format_currency_compact)
+        order = dept_cost["department_name"].tolist()
+        colors = [dept_colors.get(name, DEPARTMENT_PALETTE[0]) for name in order]
+        max_cost = max(float(dept_cost["meeting_cost"].max()), 1.0)
+        bar_size = int(min(30, 300 / max(len(order), 1) * 0.7))
+
+        x_enc = alt.X(
+            "meeting_cost:Q",
+            title=None,
+            axis=None,
+            scale=alt.Scale(domain=[0, max_cost * 1.25]),
+        )
+        y_enc = alt.Y(
+            "department_name:N",
+            sort=order,
+            title=None,
+            axis=alt.Axis(labelFontSize=15, labelFontWeight=600, labelLimit=220, ticks=False, domain=False),
+        )
+        bars = (
+            alt.Chart(dept_cost)
+            .mark_bar(cornerRadiusTopRight=8, cornerRadiusBottomRight=8, size=bar_size)
+            .encode(
+                x=x_enc,
+                y=y_enc,
+                color=alt.Color(
+                    "department_name:N",
+                    scale=alt.Scale(domain=order, range=colors),
+                    legend=None,
+                ),
+                tooltip=[
+                    alt.Tooltip("department_name:N", title="Department"),
+                    alt.Tooltip("meeting_cost:Q", title="Cost", format="$,.0f"),
+                ],
+            )
+        )
+        labels = (
+            alt.Chart(dept_cost)
+            .mark_text(align="left", dx=8, fontSize=15, fontWeight="bold", color=COLOR_INK)
+            .encode(x=x_enc, y=y_enc, text="label:N")
+        )
+        st.altair_chart((bars + labels).properties(height=320), theme=None, width="stretch")
 
 
 def render_burn_score_distribution(df: pd.DataFrame) -> None:
-    """Render a bar chart of meeting counts per Meeting Burn Score bucket."""
-    st.subheader("Meeting Burn Score Distribution")
-    st.caption(
-        "Meeting Burn Score combines meeting type, relative attendee bloat, and recurrence "
-        "to identify meetings with higher potential for inefficiency."
-    )
+    """Bar chart of meeting counts per Meeting Burn Score bucket."""
+    with st.container(key="card_burn"):
+        render_section_title(
+            "🔥",
+            "Burn Score distribution",
+            "#FFEDD5",
+            "Meetings in each score, from 1 (fine) to 5 (worst offenders).",
+        )
+
+        burn_counts = (
+            df["meeting_burn_score"]
+            .value_counts()
+            .reindex([1, 2, 3, 4, 5], fill_value=0)
+            .rename_axis("meeting_burn_score")
+            .reset_index(name="meeting_count")
+        )
+        burn_counts["label"] = burn_counts["meeting_count"].map(lambda v: f"{int(v):,}")
+        max_count = max(float(burn_counts["meeting_count"].max()), 1.0)
+
+        x_enc = alt.X(
+            "meeting_burn_score:O",
+            title="Burn Score (1 = fine, 5 = worst)",
+            axis=alt.Axis(labelAngle=0, labelFontSize=16, labelFontWeight=700, ticks=False),
+        )
+        y_enc = alt.Y(
+            "meeting_count:Q",
+            title=None,
+            axis=None,
+            scale=alt.Scale(domain=[0, max_count * 1.18]),
+        )
+        bars = (
+            alt.Chart(burn_counts)
+            .mark_bar(cornerRadiusTopLeft=8, cornerRadiusTopRight=8, size=64)
+            .encode(
+                x=x_enc,
+                y=y_enc,
+                color=alt.Color(
+                    "meeting_burn_score:O",
+                    scale=alt.Scale(domain=[1, 2, 3, 4, 5], range=BURN_SCORE_COLORS),
+                    legend=None,
+                ),
+                tooltip=[
+                    alt.Tooltip("meeting_burn_score:O", title="Burn Score"),
+                    alt.Tooltip("meeting_count:Q", title="Meetings", format=","),
+                ],
+            )
+        )
+        labels = (
+            alt.Chart(burn_counts)
+            .mark_text(dy=-12, fontSize=15, fontWeight="bold", color=COLOR_INK)
+            .encode(x=x_enc, y=y_enc, text="label:N")
+        )
+        st.altair_chart((bars + labels).properties(height=320), theme=None, width="stretch")
+
+
+def render_burn_score_help() -> None:
+    """Full-width explainer, kept outside the cards so the two charts line up."""
     with st.expander("How is Burn Score calculated?"):
         st.markdown(
-            "- Meeting type contribution: **40%**\n"
-            "- Attendee bloat contribution: **35%**\n"
-            "- Recurrence contribution: **25%**\n"
-            "- Final score is grouped into **5 relative buckets** using `NTILE(5)`.\n\n"
-            "**5 = highest relative burn**, **1 = lowest relative burn**."
+            "Each meeting gets a score from 1 to 5, built from three signals:\n\n"
+            "- **Meeting type (40%)** — status updates and all-hands score high; "
+            "one-on-ones and decisions score low, since they usually need to be live.\n"
+            "- **Attendee bloat (35%)** — how oversized the meeting is compared to "
+            "the typical headcount for its own type.\n"
+            "- **Recurrence (25%)** — recurring meetings score higher, since the cost "
+            "repeats every cycle.\n\n"
+            "The three are combined and re-bucketed into an even 1–5 scale, so a "
+            "score of 5 always means \"worst 20% of meetings,\" regardless of raw scores."
         )
 
-    burn_counts = (
-        df["meeting_burn_score"]
-        .value_counts()
-        .reindex([1, 2, 3, 4, 5], fill_value=0)
-        .rename_axis("meeting_burn_score")
-        .reset_index(name="meeting_count")
-    )
-    chart = (
-        alt.Chart(burn_counts)
-        .mark_bar()
-        .encode(
-            x=alt.X("meeting_burn_score:O", title="Meeting Burn Score (1 = lowest, 5 = highest)"),
-            y=alt.Y("meeting_count:Q", title="Number of meetings", axis=alt.Axis(format="d")),
-            color=alt.Color(
-                "meeting_burn_score:O",
-                scale=alt.Scale(domain=[1, 2, 3, 4, 5], range=["#2ecc71", "#a3d977", "#f1c40f", "#e67e22", "#e74c3c"]),
-                legend=None,
-            ),
-            tooltip=[
-                alt.Tooltip("meeting_burn_score:O", title="Burn Score"),
-                alt.Tooltip("meeting_count:Q", title="Meetings"),
-            ],
+
+def render_top_offenders(df: pd.DataFrame, dept_colors: dict[str, str]) -> None:
+    """The worst-offenders drill-down, as a colored ranked list."""
+    with st.container(key="card_offenders"):
+        render_section_title(
+            "🚨",
+            "The worst offenders",
+            "#FFE4E6",
+            "Recurring meetings with the highest Burn Score, most expensive first. "
+            "These are the ones to cancel or shrink: the cost repeats every cycle.",
         )
-        .properties(height=320)
-    )
-    st.altair_chart(chart, use_container_width=True)
+        offenders = compute_top_offenders(df)
+        if offenders.empty:
+            st.info("No recurring, high-burn meetings match the current filters.")
+            return
+
+        max_cost = max(float(offenders["Cost"].max()), 1.0)
+        rows = []
+        for rank, row in enumerate(offenders.to_dict("records"), start=1):
+            dept = str(row["Department"])
+            dept_color = dept_colors.get(dept, DEPARTMENT_PALETTE[0])
+            bar_pct = float(row["Cost"]) / max_cost * 100.0
+            rows.append(
+                "<tr>"
+                f'<td><span class="mt-rank">{rank}</span></td>'
+                f"<td>{format_date_plain(row['Date'])}</td>"
+                f'<td><span class="mt-dot" style="background:{dept_color};"></span>{html.escape(dept)}</td>'
+                f'<td><span class="mt-chip">{html.escape(str(row["Meeting type"]))}</span></td>'
+                f"<td>{int(row['Attendees']):,}</td>"
+                f"<td>{float(row['Hours']):.1f}</td>"
+                f'<td><div class="mt-cost">{format_currency_full(float(row["Cost"]))}</div>'
+                f'<div class="mt-costbar"><span style="width:{bar_pct:.1f}%;"></span></div></td>'
+                "</tr>"
+            )
+
+        header = (
+            "<thead><tr><th>#</th><th>Date</th><th>Department</th><th>Meeting type</th>"
+            "<th>Attendees</th><th>Hours</th><th>Cost</th></tr></thead>"
+        )
+        # Single unbroken HTML block (no blank lines) so markdown leaves it alone.
+        st.markdown(
+            f'<div class="mt-table-wrap"><table class="mt-table">{header}<tbody>{"".join(rows)}</tbody></table></div>',
+            unsafe_allow_html=True,
+        )
 
 
-def render_productivity_scatter(pulse_df: pd.DataFrame) -> None:
-    """Render the weekly meeting hours vs. self-reported productivity scatter.
+def render_productivity_section(pulse_df: pd.DataFrame, problem: str | None = None) -> None:
+    """Average productivity by weekly meeting load, in plain English.
 
-    Mirrors notebooks/04_stats_correlation.ipynb: a Pearson correlation
-    (computed over the full filtered data) plus a scatter + regression
-    trend line (drawn from a fixed-size random sample, since Altair
-    renders thousands of points sluggishly in-browser).
-
-    The trend line is fit in Python (numpy.polyfit) rather than via
-    Altair's transform_regression(): that transform runs client-side
-    against Streamlit's Arrow-encoded chart data, and in this environment
-    it corrupts the shared axis scale for the whole layered chart (every
-    point silently disappears — a known bad interaction between Vega-Lite's
-    regression transform and Arrow-backed datasets, not a data problem).
-    Precomputing two line-endpoint rows sidesteps it entirely.
+    Replaces the old scatter plot (thousands of overlapping dots on a 1-10
+    scale) with one bar per meeting-load group, so the question "do people
+    who sit in more meetings feel less productive?" can be answered at a
+    glance. The Pearson r / p-value are still computed on every filtered
+    row, but tucked into an expander for people who want the statistics.
     """
-    st.subheader("Meeting Hours vs. Self-Reported Productivity")
-
-    if (
-        pulse_df.empty
-        or pulse_df["hours_in_meetings"].nunique() < 2
-        or pulse_df["self_reported_productivity"].nunique() < 2
-    ):
-        st.info("Not enough pulse-survey variation in the current filters to compute correlation.")
-        return
-
-    pulse_for_stats = pulse_df[["hours_in_meetings", "self_reported_productivity"]].dropna()
-    if len(pulse_for_stats) < 3:
-        st.info("Not enough pulse-survey records in the current filters to compute correlation.")
-        return
-
-    r, p_value = pearsonr(
-        pulse_for_stats["hours_in_meetings"],
-        pulse_for_stats["self_reported_productivity"],
-    )
-
-    stat_col1, stat_col2, stat_col3 = st.columns(3)
-    stat_col1.metric("Pearson r", f"{r:.3f}")
-    stat_col2.metric("p-value", format_p_value(p_value))
-    stat_col3.markdown(f"**Interpretation**\n\n{interpret_correlation(r)}")
-
-    st.caption("Correlation does not imply causation.")
-
-    # Only pass the columns the chart actually needs — trims payload size and
-    # avoids feeding the datetime/bool columns from pulse_df to Altair/Vega.
-    chart_columns = ["department", "seniority", "hours_in_meetings", "self_reported_productivity"]
-    chart_df = pulse_df[chart_columns].dropna(subset=["hours_in_meetings", "self_reported_productivity"])
-    sample_df = chart_df.sample(
-        n=min(len(chart_df), SCATTER_SAMPLE_SIZE),
-        random_state=SCATTER_SAMPLE_RANDOM_STATE,
-    )
-
-    scatter = (
-        alt.Chart(sample_df)
-        .mark_circle(opacity=0.25, size=25, color="#2c3e50")
-        .encode(
-            x=alt.X("hours_in_meetings:Q", title="Weekly hours in meetings"),
-            y=alt.Y("self_reported_productivity:Q", title="Self-reported productivity (1-10)"),
-            tooltip=[
-                alt.Tooltip("department:N", title="Department"),
-                alt.Tooltip("seniority:N", title="Seniority"),
-                alt.Tooltip("hours_in_meetings:Q", title="Hours in meetings", format=".1f"),
-                alt.Tooltip("self_reported_productivity:Q", title="Productivity"),
-            ],
+    with st.container(key="card_productivity"):
+        render_section_title(
+            "🧠",
+            "Do more meetings mean less productive people?",
+            "#CFFAFE",
+            "Survey respondents are grouped by weekly meeting hours. Each bar shows how "
+            "productive that group says it feels, out of 10.",
         )
-    )
 
-    slope, intercept = np.polyfit(
-        pulse_for_stats["hours_in_meetings"],
-        pulse_for_stats["self_reported_productivity"],
-        1,
-    )
-    x_min = float(pulse_for_stats["hours_in_meetings"].min())
-    x_max = float(pulse_for_stats["hours_in_meetings"].max())
-    trend_df = pd.DataFrame(
-        {
-            "hours_in_meetings": [x_min, x_max],
-            "self_reported_productivity": [slope * x_min + intercept, slope * x_max + intercept],
-        }
-    )
-    trend = alt.Chart(trend_df).mark_line(color="firebrick").encode(
-        x="hours_in_meetings:Q",
-        y="self_reported_productivity:Q",
-    )
+        if problem:
+            st.warning(problem)
+            return
+        if pulse_df.empty:
+            st.info("No pulse-survey data matches the current filters.")
+            return
 
-    st.altair_chart((scatter + trend).properties(height=350), use_container_width=True)
-    st.caption(
-        f"Statistics above use all filtered pulse rows (n = {len(pulse_for_stats):,}). "
-        "Chart is drawn "
-        f"from a random sample of up to {SCATTER_SAMPLE_SIZE:,} points for rendering "
-        "performance."
-    )
+        pulse = pulse_df[["hours_in_meetings", "self_reported_productivity"]].dropna()
+        if (
+            len(pulse) < 3
+            or pulse["hours_in_meetings"].nunique() < 2
+            or pulse["self_reported_productivity"].nunique() < 2
+        ):
+            st.info("Not enough pulse-survey variation in the current filters to draw a conclusion.")
+            return
+
+        summary = compute_productivity_by_load(pulse)
+        if len(summary) < 2:
+            st.info(
+                f"Not enough survey responses to compare meeting-load groups (each group needs "
+                f"at least {MIN_BAND_SAMPLE}). Try widening the filters."
+            )
+            return
+
+        takeaway, gap = build_productivity_takeaway(summary)
+        st.markdown(f'<div class="mt-insight">{takeaway}</div>', unsafe_allow_html=True)
+
+        present = summary["load_band"].tolist()
+        color_by_band = dict(zip(MEETING_LOAD_LABELS, MEETING_LOAD_COLORS))
+        colors = [color_by_band[b] for b in present]
+
+        chart_col, tiles_col = st.columns([2.2, 1], gap="large")
+
+        with chart_col:
+            x_enc = alt.X(
+                "load_band:N",
+                sort=present,
+                title="Hours spent in meetings per week",
+                axis=alt.Axis(labelAngle=0, labelFontSize=15, labelFontWeight=700, ticks=False),
+            )
+            y_enc = alt.Y(
+                "avg_productivity:Q",
+                title="Average productivity (out of 10)",
+                scale=alt.Scale(domain=[0, 10]),
+                axis=alt.Axis(values=[0, 2, 4, 6, 8, 10]),
+            )
+            bars = (
+                alt.Chart(summary)
+                .mark_bar(cornerRadiusTopLeft=10, cornerRadiusTopRight=10, size=72)
+                .encode(
+                    x=x_enc,
+                    y=y_enc,
+                    color=alt.Color("load_band:N", scale=alt.Scale(domain=present, range=colors), legend=None),
+                    tooltip=[
+                        alt.Tooltip("load_band:N", title="Meetings per week"),
+                        alt.Tooltip("avg_productivity:Q", title="Avg productivity", format=".2f"),
+                        alt.Tooltip("responses:Q", title="Survey responses", format=","),
+                    ],
+                )
+            )
+            value_labels = (
+                alt.Chart(summary)
+                .mark_text(dy=-14, fontSize=20, fontWeight="bold", color=COLOR_INK)
+                .encode(x=x_enc, y=y_enc, text="label:N")
+            )
+            st.altair_chart(
+                (bars + value_labels).properties(height=380),
+                theme=None,
+                width="stretch",
+            )
+            st.caption(
+                f"Bars start at zero, so the size of each gap is not exaggerated. "
+                f"Groups with fewer than {MIN_BAND_SAMPLE} survey responses are hidden."
+            )
+
+        with tiles_col:
+            lightest, heaviest = summary.iloc[0], summary.iloc[-1]
+            gap_text = f"{gap:+.1f}".replace("-", "−")
+            gap_tone = "rose" if gap < -0.05 else ("green" if gap > 0.05 else "indigo")
+            tiles = (
+                render_tile_html(
+                    f"Lightest load ({lightest['load_band']} a week)",
+                    f"{lightest['avg_productivity']:.1f} / 10",
+                    f"{int(lightest['responses']):,} survey responses",
+                    tone="green",
+                )
+                + render_tile_html(
+                    f"Heaviest load ({heaviest['load_band']} a week)",
+                    f"{heaviest['avg_productivity']:.1f} / 10",
+                    f"{int(heaviest['responses']):,} survey responses",
+                    tone="rose",
+                )
+                + render_tile_html(
+                    "Gap between the two",
+                    f"{gap_text} points",
+                    "Heaviest minus lightest",
+                    tone=gap_tone,
+                )
+            )
+            st.markdown(f'<div class="mt-stack">{tiles}</div>', unsafe_allow_html=True)
+
+        with st.expander("For the statistically curious"):
+            r, p_value = pearsonr(pulse["hours_in_meetings"], pulse["self_reported_productivity"])
+            s1, s2, s3 = st.columns(3, gap="medium")
+            with s1:
+                st.markdown(render_tile_html("Pearson r", f"{r:.3f}", tone="indigo"), unsafe_allow_html=True)
+            with s2:
+                st.markdown(render_tile_html("p-value", format_p_value(p_value), tone="indigo"), unsafe_allow_html=True)
+            with s3:
+                st.markdown(
+                    render_tile_html("In plain words", interpret_correlation(r), tone="indigo"),
+                    unsafe_allow_html=True,
+                )
+            st.caption(
+                f"Computed on all {len(pulse):,} filtered pulse-survey records (not just the bars above). "
+                "Correlation does not imply causation."
+            )
 
 
 # =============================================================================
 # MAIN
 # =============================================================================
 def main() -> None:
-    st.set_page_config(page_title="The Meeting Tax", page_icon="🗓️", layout="wide")
-
-    st.title("The Meeting Tax")
-    st.subheader("Quantifying the financial and productivity impact of workplace meetings.")
-    st.caption(
-        "Explore meeting costs, identify high-burn meeting patterns, and estimate "
-        "potential savings from reducing recurring meetings."
+    st.set_page_config(
+        page_title="The Meeting Tax",
+        page_icon="🧾",
+        layout="wide",
+        initial_sidebar_state="expanded",
     )
-    st.caption("Analysis is based on processed meeting and pulse-survey data.")
+    st.markdown(CUSTOM_CSS, unsafe_allow_html=True)
 
     try:
         df = load_data()
     except FileNotFoundError as exc:
+        render_header([])
         st.error(str(exc))
         st.info("Please ensure the processed CSV files are present in data/processed.")
         return
     except (pd.errors.EmptyDataError, pd.errors.ParserError) as exc:
+        render_header([])
         st.error(f"Unable to parse processed meeting data: {exc}")
         return
     except DataValidationError as exc:
+        render_header([])
         st.error(str(exc))
         return
 
     filters = render_sidebar_filters(df)
+    render_header(build_filter_pills(filters, df))
     filtered_df = apply_filters(df, filters)
 
     if filtered_df.empty:
         st.warning("No meetings match the current filters. Try widening your selections.")
         return
 
+    dept_colors = build_department_colors(df)
     kpis = compute_kpis(filtered_df, filters)
-    render_kpis(kpis)
-    st.caption(
-        "Projected annual meeting spend is an analytical estimate annualized from "
-        "the actual date span of records in the filtered view."
-    )
 
-    st.divider()
+    render_kpis(kpis)
+    st.write("")
     render_whatif_slider(filtered_df, filters, kpis)
 
-    st.divider()
-    chart_col1, chart_col2 = st.columns(2)
+    st.write("")
+    chart_col1, chart_col2 = st.columns(2, gap="large")
     with chart_col1:
-        render_department_cost_chart(filtered_df)
+        render_department_cost_chart(filtered_df, dept_colors)
     with chart_col2:
         render_burn_score_distribution(filtered_df)
+    render_burn_score_help()
 
-    st.divider()
-    try:
-        pulse_df = load_pulse_data()
-    except FileNotFoundError as exc:
-        st.warning(str(exc))
-        st.info("Productivity analysis is unavailable until pulse_clean.csv is present.")
-        pulse_df = pd.DataFrame()
-    except (pd.errors.EmptyDataError, pd.errors.ParserError) as exc:
-        st.warning(f"Unable to parse pulse_clean.csv: {exc}")
-        pulse_df = pd.DataFrame()
-    except DataValidationError as exc:
-        st.warning(str(exc))
-        pulse_df = pd.DataFrame()
+    st.write("")
+    render_top_offenders(filtered_df, dept_colors)
 
-    if pulse_df.empty:
-        st.info("No pulse-survey data is available for productivity analysis.")
-    else:
-        filtered_pulse_df = filter_pulse_data(pulse_df, filters)
-        render_productivity_scatter(filtered_pulse_df)
+    st.write("")
+    pulse_df, pulse_problem = load_pulse_data_safely()
+    filtered_pulse_df = filter_pulse_data(pulse_df, filters) if pulse_problem is None else pulse_df
+    render_productivity_section(filtered_pulse_df, pulse_problem)
 
-    st.divider()
-    with st.expander("About this analysis"):
+    st.write("")
+    with st.expander("How the numbers are calculated"):
         st.markdown(
-            "- Meeting costs are analyzed using processed meeting data.\n"
-            "- Meeting Burn Score combines meeting type, attendee bloat, and recurrence.\n"
-            "- The what-if model estimates potential savings from reducing recurring status-update meetings.\n"
-            "- Productivity analysis uses Pearson correlation between meeting hours and self-reported productivity.\n"
-            "- Correlation is not proof of causation."
+            "- **Meeting cost** — each attendee's hourly rate x the meeting's duration, summed per meeting.\n"
+            "- **Burn Score (1–5)** — a weighted blend of meeting type (40%), attendee bloat versus that "
+            "type's norm (35%), and whether the meeting recurs (25%), re-bucketed into an even 1–5 scale. "
+            "5 always means the worst 20% of meetings in view.\n"
+            "- **Annual projected spend** — the total cost observed in the selected date range, scaled to "
+            "a 365-day run-rate, so windows of different lengths stay comparable.\n"
+            "- **What-if savings** — assumes savings scale linearly with the selected reduction in "
+            "recurring status-update meetings.\n"
+            "- **Productivity by meeting load** — every pulse-survey response is grouped by the hours that "
+            "person spent in meetings that week (0–5, 5–10, 10–15, 15–20, 20+), and each bar is that group's "
+            f"average self-reported productivity (1–10). Groups with fewer than {MIN_BAND_SAMPLE} responses are "
+            "hidden. The Pearson r and p-value use every filtered row. Correlation does not imply causation."
         )
 
 

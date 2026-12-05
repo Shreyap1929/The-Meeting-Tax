@@ -14,6 +14,7 @@ dist/
 venv/
 env/
 ENV/
+test_env/
 
 # Jupyter
 .ipynb_checkpoints/

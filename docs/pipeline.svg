@@ -1,0 +1,105 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1180" height="420" viewBox="0 0 1180 420" role="img" aria-labelledby="title desc">
+  <title id="title">The Meeting Tax data pipeline</title>
+  <desc id="desc">Synthetic data generation, cleaning, database load, SQL marts, CSV export, and Streamlit dashboard.</desc>
+  <defs>
+    <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 0 L 10 5 L 0 10 z" fill="#5b6470"/>
+    </marker>
+    <style>
+      .box { fill: #ffffff; stroke: #1f2a37; stroke-width: 1.5; rx: 10; }
+      .band { fill: #f4f6f8; stroke: #d7dde4; stroke-width: 1; rx: 14; }
+      .stage { font: 600 12px "Segoe UI", Arial, sans-serif; fill: #6b7280; letter-spacing: .08em; }
+      .title { font: 600 14px "Segoe UI", Arial, sans-serif; fill: #111827; }
+      .sub { font: 400 11.5px "Segoe UI", Arial, sans-serif; fill: #4b5563; }
+      .edge { stroke: #5b6470; stroke-width: 1.6; fill: none; marker-end: url(#arrow); }
+      .dashed { stroke: #9aa4b2; stroke-width: 1.4; fill: none; stroke-dasharray: 5 4; marker-end: url(#arrow); }
+      .note { font: 400 11px "Segoe UI", Arial, sans-serif; fill: #6b7280; }
+    </style>
+  </defs>
+
+  <rect x="0" y="0" width="1180" height="420" fill="#ffffff"/>
+
+  <!-- Bands -->
+  <rect class="band" x="20" y="24" width="240" height="372"/>
+  <rect class="band" x="280" y="24" width="240" height="372"/>
+  <rect class="band" x="540" y="24" width="260" height="372"/>
+  <rect class="band" x="820" y="24" width="340" height="372"/>
+
+  <text class="stage" x="40" y="50">1 · GENERATE</text>
+  <text class="stage" x="300" y="50">2 · CLEAN</text>
+  <text class="stage" x="560" y="50">3 · WAREHOUSE</text>
+  <text class="stage" x="840" y="50">4 · MARTS &amp; SERVE</text>
+
+  <!-- Generate -->
+  <rect class="box" x="40" y="80" width="200" height="72"/>
+  <text class="title" x="56" y="108">Synthetic generator</text>
+  <text class="sub" x="56" y="128">01_generate_synthetic_</text>
+  <text class="sub" x="56" y="144">data.ipynb</text>
+
+  <rect class="box" x="40" y="210" width="200" height="76"/>
+  <text class="title" x="56" y="238">Raw CSVs</text>
+  <text class="sub" x="56" y="258">meetings_raw.csv</text>
+  <text class="sub" x="56" y="274">pulse_raw.csv</text>
+
+  <!-- Clean -->
+  <rect class="box" x="300" y="80" width="200" height="72"/>
+  <text class="title" x="316" y="108">Clean &amp; impute</text>
+  <text class="sub" x="316" y="128">02_clean_and_load</text>
+  <text class="sub" x="316" y="144">.ipynb</text>
+
+  <rect class="box" x="300" y="210" width="200" height="92"/>
+  <text class="title" x="316" y="238">Processed CSVs</text>
+  <text class="sub" x="316" y="258">meetings_clean.csv</text>
+  <text class="sub" x="316" y="274">pulse_clean.csv</text>
+  <text class="note" x="316" y="292">attendee / employee-week</text>
+
+  <!-- Warehouse -->
+  <rect class="box" x="560" y="80" width="220" height="72"/>
+  <text class="title" x="576" y="108">Load to database</text>
+  <text class="sub" x="576" y="128">02b_load_to_db.py</text>
+  <text class="note" x="576" y="144">DATABASE_URL or SQLite</text>
+
+  <rect class="box" x="560" y="210" width="220" height="92"/>
+  <text class="title" x="576" y="238">meeting_tax.db</text>
+  <text class="sub" x="576" y="258">SQLite / PostgreSQL</text>
+  <text class="note" x="576" y="276">PK / FK / CHECK / indexes</text>
+  <text class="note" x="576" y="292">sql/schema.sql</text>
+
+  <!-- Marts -->
+  <rect class="box" x="840" y="80" width="140" height="86"/>
+  <text class="title" x="854" y="108">Cost mart</text>
+  <text class="sub" x="854" y="128">meeting_cost_</text>
+  <text class="sub" x="854" y="144">rollup.sql → CSV</text>
+
+  <rect class="box" x="1000" y="80" width="140" height="86"/>
+  <text class="title" x="1014" y="108">Score mart</text>
+  <text class="sub" x="1014" y="128">meeting_value_</text>
+  <text class="sub" x="1014" y="144">score.sql → CSV</text>
+
+  <rect class="box" x="840" y="210" width="300" height="92"/>
+  <text class="title" x="856" y="238">Streamlit dashboard</text>
+  <text class="sub" x="856" y="258">app/streamlit_app.py</text>
+  <text class="note" x="856" y="276">KPIs · what-if · department cost</text>
+  <text class="note" x="856" y="292">burn score · productivity</text>
+
+  <!-- Edges -->
+  <path class="edge" d="M140 152 L140 206"/>
+  <path class="edge" d="M240 248 L296 248"/>
+  <path class="edge" d="M400 152 L400 206"/>
+  <path class="edge" d="M500 130 L556 116"/>
+  <path class="edge" d="M560 128 L506 142"/>
+  <path class="edge" d="M500 256 L556 256"/>
+  <path class="edge" d="M670 152 L670 206"/>
+  <path class="edge" d="M780 230 L836 140"/>
+  <path class="edge" d="M780 250 L996 130"/>
+  <path class="edge" d="M910 166 L910 206"/>
+  <path class="edge" d="M1070 166 L1070 206"/>
+  <path class="edge" d="M500 240 L836 240" stroke-dasharray="5 4"/>
+
+  <text class="note" x="40" y="330">Reproducible: seeded Faker + NumPy RNG.</text>
+  <text class="note" x="300" y="330">Dedupe · median impute · cap outliers.</text>
+  <text class="note" x="560" y="330">SQL marts are batch exports to CSV.</text>
+  <text class="note" x="840" y="330">App reads 3 processed CSVs.</text>
+
+  <text class="note" x="40" y="376">Data is synthetic and salaries are denominated in INR. See docs/pipeline.md and the README for assumptions.</text>
+</svg>

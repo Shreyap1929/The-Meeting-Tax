@@ -4,9 +4,7 @@
 
 The Meeting Tax is a Streamlit dashboard for examining how much employee time and salary cost are represented by meetings, how those costs vary by department and meeting type, and whether weekly meeting load is associated with self-reported productivity. It is a portfolio analysis tool—not an estimate of a real company’s finances or a causal study.
 
-**Live demo:** _[Add deployed dashboard URL]_
-
-![Dashboard preview](docs/dashboard.png)
+**Live demo:** _[https://the-meeting-tax-6tyotd7js8ibnyrymys5xa.streamlit.app/]_
 
 ## Quick start
 
